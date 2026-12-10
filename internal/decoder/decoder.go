@@ -172,7 +172,10 @@ func DetectSummary(val []byte, isBucket bool) string {
 
 	size := FormatByteSize(len(val))
 
-	if plain, ok := tryGunzip(val); ok {
+	if plain, truncated, ok := tryGunzip(val); ok {
+		if truncated {
+			return "Gzip (truncated) • " + size
+		}
 		if IsJSON(plain) {
 			return "Gzip+JSON • " + size
 		}
@@ -226,7 +229,10 @@ func FormatTablePreview(val []byte, isBucket bool, mode Mode) string {
 		return hex.EncodeToString(preview) + suffix
 	default:
 		if mode == ModeAuto {
-			if plain, ok := tryGunzip(val); ok {
+			if plain, truncated, ok := tryGunzip(val); ok {
+				if truncated {
+					return "[gzip (truncated)] " + singleLineUTF8Preview(trimPartialRune(plain))
+				}
 				return "[gzip] " + singleLineUTF8Preview(plain)
 			}
 			if len(val) == 8 && !IsPrintableUTF8(val, true) {
@@ -311,7 +317,10 @@ func FormatPreview(val []byte, isBucket bool, mode Mode) (header string, body st
 		return "Base58 (" + rawSize + ")", wrapColumns(encoded, 76) + truncNotice
 
 	default: // ModeAuto
-		if plain, ok := tryGunzip(val); ok {
+		if plain, gzTruncated, ok := tryGunzip(val); ok {
+			if gzTruncated {
+				return formatTruncatedGzip(val, plain)
+			}
 			plainSize := FormatByteSize(len(plain))
 			if IsJSON(plain) {
 				var out bytes.Buffer
@@ -355,21 +364,73 @@ func FormatPreview(val []byte, isBucket bool, mode Mode) (header string, body st
 	}
 }
 
-func tryGunzip(val []byte) ([]byte, bool) {
+// tryGunzip decompresses at most maxGzipDecompress bytes of a gzip value.
+// truncated reports that the stream holds more data than was returned.
+func tryGunzip(val []byte) (plain []byte, truncated bool, ok bool) {
 	if len(val) < 18 || val[0] != 0x1f || val[1] != 0x8b {
-		return nil, false
+		return nil, false, false
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(val))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer zr.Close()
 
-	plain, err := io.ReadAll(io.LimitReader(zr, maxGzipDecompress))
+	// Read one byte past the limit to tell "exactly max" from "cut at max".
+	plain, err = io.ReadAll(io.LimitReader(zr, maxGzipDecompress+1))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	return plain, true
+	if len(plain) > maxGzipDecompress {
+		return plain[:maxGzipDecompress], true, true
+	}
+	return plain, false, true
+}
+
+// gzipOriginalSize estimates the uncompressed size of a truncated gzip value
+// from its trailer (ISIZE: the last 4 bytes, little-endian, size mod 2^32).
+// The estimate only describes the last member of a multi-member stream and
+// wraps above 4GB; when it is not larger than what was already decompressed it
+// is clearly wrong, and only a lower bound is returned.
+func gzipOriginalSize(val []byte) string {
+	isize := int64(binary.LittleEndian.Uint32(val[len(val)-4:]))
+	if isize <= maxGzipDecompress {
+		return ">" + FormatByteSize(maxGzipDecompress)
+	}
+	return "~" + FormatByteSize(int(isize))
+}
+
+// formatTruncatedGzip previews the decompressed prefix of a gzip value whose
+// content exceeds maxGzipDecompress. The prefix is never parsed as JSON: a cut
+// document is not valid JSON and would otherwise fall through to garbage.
+func formatTruncatedGzip(val, plain []byte) (header, body string) {
+	rawSize := FormatByteSize(len(val))
+	origSize := gzipOriginalSize(val)
+	limit := FormatByteSize(maxGzipDecompress)
+	note := fmt.Sprintf("\n\n... truncated: decompressed the first %s of %s (size estimated from the gzip trailer)", limit, origSize)
+
+	if text := trimPartialRune(plain); IsPrintableUTF8(text, true) {
+		return fmt.Sprintf("Gzip → UTF-8 (%s → %s, truncated at %s)", rawSize, origSize, limit), string(text) + note
+	}
+
+	sample := plain
+	if len(sample) > maxInspectBytes {
+		sample = sample[:maxInspectBytes]
+	}
+	return fmt.Sprintf("Gzip → Binary (%s → %s, truncated at %s)", rawSize, origSize, limit), FormatHexDump(sample) + note
+}
+
+// trimPartialRune drops an incomplete UTF-8 sequence left at the end of b by a
+// byte-based cut. At most utf8.UTFMax-1 bytes are removed.
+func trimPartialRune(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax-1 && len(b) > 0; i++ {
+		r, size := utf8.DecodeLastRune(b)
+		if r != utf8.RuneError || size != 1 {
+			break
+		}
+		b = b[:len(b)-1]
+	}
+	return b
 }
 
 func formatUint64Detail(val []byte) string {
