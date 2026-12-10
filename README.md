@@ -1,192 +1,187 @@
-# Bolt TUI ( bolt-tui)
+# bolt-tui
 
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![PkgGoDev](https://pkg.go.dev/badge/github.com/lunargon/bolt-tui)](https://pkg.go.dev/github.com/lunargon/bolt-tui)
+[![CI](https://github.com/lunargon/bolt-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/lunargon/bolt-tui/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/lunargon/bolt-tui)](https://goreportcard.com/report/github.com/lunargon/bolt-tui)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A Terminal User Interface (TUI) for viewing and managing BoltDB files. Built with Go and the Bubbletea framework.
+A fast, `lazygit`-style Terminal User Interface (TUI) for browsing, inspecting, and managing **BoltDB / bbolt** (`go.etcd.io/bbolt`) database files — built with Go and the [Charm](https://charm.sh/) ecosystem.
 
-## Features
+![bolt-tui demo](./docs/assets/demo.gif)
 
-- 🗂️ **Interactive File Picker**: Browse and select BoltDB files from your filesystem
-- 📊 **Database Browser**: View all buckets and their key-value pairs
-- ✏️ **Edit Operations**: Create, update, and delete buckets and keys
-- ⌨️ **Keyboard Navigation**: Full keyboard support with intuitive shortcuts
-- 🔍 **Help System**: Built-in help to guide you through available commands
-- 📑 **Tab Navigation**: Organize your work with multiple tabs
+<details>
+<summary>Static workspace screenshot</summary>
+
+![bolt-tui workspace](./docs/assets/screenshot.png)
+
+</details>
+
+## Why `bolt-tui`?
+
+- **3-Pane `lazygit`-Style Workspace**: Navigate `[1] Buckets`, `[2] Keys`, and `[3] Live Preview` side-by-side (`1`/`2`/`3` or `Tab` to focus, `b`/`p` to toggle panes).
+- **Smart Auto-Decoder Preview**: Automatically detects and renders **Pretty JSON**, **Gzip-compressed JSON/text**, **schema-less Protobuf wire format**, **8-byte `uint64` / Unix timestamps**, **UTF-8 strings**, and **canonical `xxd` Hexdumps** as you move the cursor.
+- **Single-Key Shortcuts & Universal `Enter` = Save**: Intuitive single-key commands (`a`, `n`, `e`, `E`, `r`, `d`, `y`, `m`, `?`, `q`). Create a Key + Value in a single step, edit values with `Enter` saving immediately (`Alt+Enter` for multiline), or press `E` to edit in `$EDITOR`.
+- **Modern `go.etcd.io/bbolt` Engine**: `bbolt` v1.5+ backend with pre-open magic-header validation (`0xED0CDAED`) and memory-safe `bytes.Clone` transaction isolation.
+- **Safe Read-Only Mode (`-r` / `--read-only`)**: Inspect production backups and shared databases concurrently with read-only locking and write-protected TUI guards.
+- **Recursive Nested Buckets & Large DB Pagination**: Drill down into nested sub-buckets with breadcrumbs and paginate large buckets (`[` / `]`) in a single transaction.
+- **Unrestricted File Picker**: Open `.db`, `.bbolt`, `.bolt`, or extensionless files (like etcd's `db`), with `.` to toggle hidden files.
 
 ## Installation
 
 ### Prerequisites
 
-- Go 1.24.1 or higher
+- Go 1.25 or higher
+
+### Install with Go
+
+```bash
+go install github.com/lunargon/bolt-tui@latest
+```
 
 ### Build From Source
 
 ```bash
 git clone https://github.com/lunargon/bolt-tui.git
 cd bolt-tui
-go build -o bolt-tui cli/main.go
+go build -o bolt-tui .
 ```
 
 ## Usage
 
 ### Basic Usage
 
-Run the application to open the file picker:
+Open the interactive file picker in the current working directory:
 
 ```bash
-./bolt-tui
+bolt-tui
 ```
 
-### CLI Options
-
-Open a specific BoltDB file directly:
+Open a database file or start the picker in a specific directory directly:
 
 ```bash
-./bolt-tui -f /path/to/your/database.db
+bolt-tui /path/to/your/database.db
+bolt-tui /path/to/directory
 ```
 
-Start file picker in a specific directory:
+Open safely in read-only mode:
 
 ```bash
-./bolt-tui -d /path/to/directory
+bolt-tui -r /path/to/your/database.db
+bolt-tui --read-only
 ```
 
-Use current directory:
+### CLI Flags
 
-```bash
-./bolt-tui -d .
-```
+| Flag | Description |
+|------|-------------|
+| `[file-or-directory]` | Optional positional path to open a file directly or start the picker in a directory |
+| `-f, --file string` | Path to a BoltDB/bbolt file to open directly |
+| `-d, --dir string` | Starting directory for the file picker (use `.` for current directory) |
+| `-r, --read-only` | Open database in read-only mode |
+| `-v, --version` | Print version information |
+| `-h, --help` | Show CLI help |
+
+### Display & Decode Modes
+
+Press `m` to cycle modes instantly (or `M` / `Ctrl+o` to open the mode menu):
+
+- **Auto** (default): Auto-detects Gzip, JSON, UTF-8, 8-byte integers/timestamps, Protobuf wire format, or Hexdump.
+- **String**: Displays printable UTF-8 text (falls back to Hexdump for binary).
+- **Hex**: Canonical `xxd`-style Hexdump (and Hex input when editing).
+- **Base64**: Standard Base64 encoding.
+- **Base58**: Bitcoin-style Base58 encoding.
 
 ### Keyboard Shortcuts
 
-#### General Navigation
+#### File Picker
 | Key | Action |
 |-----|--------|
-| `↑/k` | Move up |
-| `↓/j` | Move down |
-| `←/h` | Move left |
-| `→/l` | Move right |
-| `Enter` | Select/Confirm |
-| `Esc` | Go back/Cancel |
-| `Ctrl+c` | Quit |
-| `?` | Toggle help |
+| `↑/k`, `↓/j` | Move cursor |
+| `Enter` | Open directory or select BoltDB file |
+| `.` | Toggle hidden files |
+| `q`, `Ctrl+c` | Quit |
 
-#### Tab Management
+#### Workspace & Navigation
 | Key | Action |
 |-----|--------|
-| `Tab` | Next tab |
-| `Shift+Tab` | Previous tab |
-| `1-9` | Select tab by number ( Not implement this) |
+| `1`, `2`, `3` / `Tab`, `Shift+Tab` | Switch focus between Buckets, Keys, and Preview panes |
+| `b` / `p` | Toggle Buckets sidebar / Live Preview pane |
+| `j`/`↓`, `k`/`↑` | Move cursor (or scroll Preview when `[3]` is focused) |
+| `Enter` / `l` | Open sub-bucket, edit value (or focus Preview in read-only mode) |
+| `Backspace` / `h` | Navigate up to parent bucket (or focus Buckets pane) |
+| `[` / `PgUp`, `]` / `PgDn` | Previous / next page |
+| `m` / `M` | Cycle display mode / Open mode selector |
+| `?` | Toggle keyboard shortcuts modal |
+| `q`, `Ctrl+c` | Quit |
 
-#### Bucket Operations
+#### Editing & Clipboard Operations
 | Key | Action |
 |-----|--------|
-| `Ctrl+t` | Create new bucket |
-| `Ctrl+b` | Edit bucket name |
-| `Ctrl+r` | Remove bucket |
+| `a` | Add root bucket (in `[1]`) or 1-step Key + Value (in `[2]`) |
+| `n` | Create nested sub-bucket inside current bucket |
+| `e` | Edit selected key's value (`Enter` saves, `Alt+Enter` inserts newline) |
+| `E` | Open selected key's value in external `$EDITOR` (`vim`, `nvim`, `code --wait`, ...) |
+| `r` / `R` | Rename selected item / Rename current bucket |
+| `d` / `D` | Delete selected item / Delete current bucket (`y`/`Enter` confirms) |
+| `y` / `Y` | Copy value / Copy key to system clipboard |
 
-#### Key-Value Operations
-| Key | Action |
-|-----|--------|
-| `Ctrl+n` | Create new key |
-| `Ctrl+e` | Edit key name |
-| `Ctrl+d` | Delete key |
-| `Enter` | Edit value (when key selected) |
+## Project Architecture
 
-## Project Structure
-
-```
+```text
 bolt-tui/
-├── main.go              # Test entry point with file picker ( for testing)
-├── cli/
-│   └── main.go          # CLI entry point
-├── src/
-│   ├── app/             # TUI application logic
-│   │   ├── model.go     # Main application model and UI
-│   │   └── helper.go    # Helper functions
-│   ├── bolt/            # BoltDB wrapper
-│   │   └── bolt.go      # Database operations
-│   └── cmd/             # CLI commands
-│       └── main.go      # Cobra command definitions
-├── seed/                # Database seeding utilities
-│   └── seed.go
-├── go.mod               # Go module definition
-├── go.sum               # Go module checksums
-└── README.md            # This file
+├── .github/workflows/ci.yml   # Format, vet, race tests, and build CI
+├── doc.go                     # Package GoDoc for pkg.go.dev
+├── main.go                    # Root CLI entrypoint
+├── internal/
+│   ├── cli/                   # Cobra command, flags, and file picker
+│   ├── decoder/               # Auto-decoder (JSON, Gzip, Protobuf, uint64, Hexdump)
+│   ├── store/                 # Memory-safe bbolt wrapper, pagination, validation
+│   ├── tui/                   # 3-pane Bubble Tea model, handlers, views, keymaps
+│   │   └── styles/            # High-contrast Lip Gloss theme
+│   └── seed/                  # Sample database generator for manual testing
+├── go.mod
+├── go.sum
+└── README.md
 ```
-
-## Dependencies
-
-- **[BoltDB](https://github.com/boltdb/bolt)** - Embedded key/value database
-- **[Bubbletea](https://github.com/charmbracelet/bubbletea)** - TUI framework
-- **[Bubbles](https://github.com/charmbracelet/bubbles)** - TUI components
-- **[Lipgloss](https://github.com/charmbracelet/lipgloss)** - Style definitions
-- **[Cobra](https://github.com/spf13/cobra)** - CLI framework
 
 ## Development
 
-### Building
-
-Build the main CLI application:
 ```bash
-go build -o bolt-tui cli/main.go
+# Format code
+gofmt -s -w .
+
+# Static analysis and unit tests (with race detector)
+go vet ./...
+go test -v -race ./...
+
+# Seed a sample my.db with nested buckets, JSON, Gzip, Protobuf, and binary data
+go run ./internal/seed
+
+# Run from source
+go run .
 ```
 
-### Running Tests
-
-Seed .db file for testing:
-```bash
-go run seed/seed.go
-```
-
-Run the main CLI application:
-```bash
-go run cli/main.go
-```
-
-Or run the test entry point (for testing purposes):
-```bash
-go run main.go
-```
-
-### Building for Different Platforms
+### Cross-Compiling
 
 ```bash
 # Linux
-GOOS=linux GOARCH=amd64 go build -o bolt-tui-linux
+GOOS=linux GOARCH=amd64 go build -o bolt-tui-linux .
 
-# macOS
-GOOS=darwin GOARCH=amd64 go build -o bolt-tui-macos
+# macOS (Apple Silicon)
+GOOS=darwin GOARCH=arm64 go build -o bolt-tui-macos .
 
 # Windows
-GOOS=windows GOARCH=amd64 go build -o bolt-tui-windows.exe
+GOOS=windows GOARCH=amd64 go build -o bolt-tui-windows.exe .
 ```
-
-## Todo
-
-- [ ] **Refactor**
-- [ ] Update UI
-- [ ] Add feature to jump tab with number
-- [ ] Have switch to view `byte` value or `string` value
-
-## Example
-<img width="1013" alt="image" src="https://github.com/user-attachments/assets/f080a9ea-6bc1-4127-bd17-db4e0fbde708" />
 
 ## Contributing
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feat/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add some amazing feature'`)
+3. Commit your changes (`git commit -m 'feat: add amazing feature'`)
 4. Push to the branch (`git push origin feat/amazing-feature`)
 5. Open a Pull Request
 
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- Built with [Charm](https://charm.sh/) TUI libraries
-- Inspired by the need for a simple, interactive BoltDB browser
-- Thanks to the Go community for excellent tooling and libraries
