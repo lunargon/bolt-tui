@@ -7,7 +7,14 @@
 
 A fast, `lazygit`-style Terminal User Interface (TUI) for browsing, inspecting, and managing **BoltDB / bbolt** (`go.etcd.io/bbolt`) database files — built with Go and the [Charm](https://charm.sh/) ecosystem.
 
-![bolt-tui screenshot](https://github.com/user-attachments/assets/f080a9ea-6bc1-4127-bd17-db4e0fbde708)
+![bolt-tui demo](./docs/assets/demo.gif)
+
+<details>
+<summary>Static workspace screenshot</summary>
+
+![bolt-tui workspace](./docs/assets/screenshot.png)
+
+</details>
 
 ## Why `bolt-tui`?
 
