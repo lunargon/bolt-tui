@@ -1,10 +1,14 @@
 // Command seed generates a sample my.db BoltDB file with nested buckets,
-// multiline JSON, empty values, and binary keys/values for manual TUI testing.
+// JSON, gzip-compressed JSON, protobuf wire data, 8-byte uint64/timestamps,
+// empty values, and binary keys/values for manual TUI testing.
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"log"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -15,10 +19,22 @@ func seed(db *bolt.DB) error {
 		if err != nil {
 			return err
 		}
-		if err := users.Put([]byte("usr_001"), []byte("{\n  \"name\": \"Alice\",\n  \"role\": \"admin\"\n}")); err != nil {
+		if err := users.Put([]byte("usr_001"), []byte(`{"name":"Alice","role":"admin","skills":["go","bbolt"]}`)); err != nil {
 			return err
 		}
-		if err := users.Put([]byte("usr_002"), []byte("")); err != nil {
+		if err := users.Put([]byte("usr_002"), []byte("Okao")); err != nil {
+			return err
+		}
+		if err := users.Put([]byte("usr_empty"), []byte("")); err != nil {
+			return err
+		}
+
+		// Gzipped JSON payload.
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		_, _ = zw.Write([]byte(`{"compressed":true,"service":"bolt-tui","count":42}`))
+		_ = zw.Close()
+		if err := users.Put([]byte("usr_gzip_json"), gz.Bytes()); err != nil {
 			return err
 		}
 
@@ -38,13 +54,19 @@ func seed(db *bolt.DB) error {
 			return err
 		}
 
-		binaryBucket, err := tx.CreateBucketIfNotExists([]byte("binary_events"))
+		events, err := tx.CreateBucketIfNotExists([]byte("binary_events"))
 		if err != nil {
 			return err
 		}
 		var idBuf [8]byte
 		binary.BigEndian.PutUint64(idBuf[:], 42)
-		if err := binaryBucket.Put(idBuf[:], []byte{0x00, 0x01, 0xfe, 0xff, 0x80}); err != nil {
+		var tsBuf [8]byte
+		binary.BigEndian.PutUint64(tsBuf[:], uint64(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).Unix()))
+		if err := events.Put(idBuf[:], tsBuf[:]); err != nil {
+			return err
+		}
+		// Protobuf wire sample: field #1 varint(42), field #2 string("bolt-tui")
+		if err := events.Put([]byte("proto_sample"), []byte{0x08, 0x2a, 0x12, 0x08, 'b', 'o', 'l', 't', '-', 't', 'u', 'i'}); err != nil {
 			return err
 		}
 
