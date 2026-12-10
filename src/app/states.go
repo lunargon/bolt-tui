@@ -5,8 +5,10 @@ type state int
 const (
 	stateBuckets state = iota
 	stateCreateBucket
+	stateCreateSubBucket
 	stateCreateKey
 	stateEditValue
+	stateViewValue
 	stateEditBucket
 	stateEditKey
 	stateConfirmDelete
@@ -14,7 +16,7 @@ const (
 	stateSettings
 )
 
-// DisplayMode represents different ways to display data
+// DisplayMode represents different ways to display data.
 type DisplayMode int
 
 const (

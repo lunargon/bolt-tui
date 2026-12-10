@@ -1,68 +1,92 @@
 package app
 
 import (
-	"encoding/base64"
-	"encoding/hex"
+	"bytes"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/lunargon/bolt-tui/src/app/styles"
 	"github.com/lunargon/bolt-tui/src/bolt"
-	"github.com/mr-tron/base58"
 )
 
-type Model struct {
-	db                 *bolt.DB
-	state              state
-	buckets            []string
-	activeTab          int
-	table              table.Model
-	currentBucket      string
-	currentKey         string
-	textInput          textinput.Model
-	help               help.Model
-	keyMap             KeyMap
-	styles             styles.Styles
-	width              int
-	height             int
-	showHelp           bool
-	err                error
-	originalBucketName string      // For storing original bucket name during editing
-	originalKeyName    string      // For storing original key name during editing
-	deleteKey          string      // For storing key name to be deleted
-	deleteBucket       string      // For storing bucket name to be deleted
-	newlyCreatedBucket string      // For tracking newly created bucket to make it active
-	displayMode        DisplayMode // Current display mode for data
-	settingsSelection  int         // Current selection in settings
+const defaultPageSize = 100
+
+// Options configures how the TUI opens and interacts with the database.
+type Options struct {
+	ReadOnly bool
 }
 
+type Model struct {
+	db                   *bolt.DB
+	state                state
+	rootBuckets          [][]byte
+	activeTab            int
+	currentPath          bolt.BucketPath
+	entries              []bolt.Entry
+	pageSize             int
+	currentStartKey      []byte
+	nextCursor           []byte
+	hasMore              bool
+	pageHistory          [][]byte
+	table                table.Model
+	textInput            textinput.Model
+	valueArea            textarea.Model
+	valueViewport        viewport.Model
+	help                 help.Model
+	keyMap               KeyMap
+	styles               styles.Styles
+	width                int
+	height               int
+	showHelp             bool
+	err                  error
+	displayMode          DisplayMode
+	settingsSelection    int
+	editEncoding         DisplayMode
+	editAutoHex          bool
+	targetBucketPath     bolt.BucketPath
+	originalBucketName   []byte
+	editingCurrentBucket bool
+	originalKeyName      []byte
+	currentKey           []byte
+	deleteKey            []byte
+	deleteBucketPath     bolt.BucketPath
+	pendingSelectBucket  []byte
+}
+
+// New opens a BoltDB database with default read-write options.
 func New(dbPath string) (*Model, error) {
-	db := &bolt.DB{Path: dbPath}
-	err := db.Open()
-	if err != nil {
+	return NewWithOptions(dbPath, Options{})
+}
+
+// NewWithOptions opens a BoltDB database with the provided options.
+func NewWithOptions(dbPath string, opts Options) (*Model, error) {
+	db := &bolt.DB{
+		Path:     dbPath,
+		ReadOnly: opts.ReadOnly,
+	}
+	if err := db.Open(); err != nil {
 		return nil, err
 	}
 
-	// Initialize table
 	columns := []table.Column{
-		{Title: "Key", Width: 50},
+		{Title: "Key", Width: 40},
 		{Title: "Value", Width: 60},
 	}
-	rows := []table.Row{}
 
 	tbl := table.New(
 		table.WithColumns(columns),
-		table.WithRows(rows),
+		table.WithRows([]table.Row{}),
 		table.WithFocused(true),
-		table.WithHeight(10),
+		table.WithHeight(12),
 	)
 
-	// Set default styles
 	s := styles.DefaultStyles()
 	tbl.SetStyles(table.Styles{
 		Header:   s.Header,
@@ -70,24 +94,30 @@ func New(dbPath string) (*Model, error) {
 		Selected: s.Selected,
 	})
 
-	// Initialize text input
 	ti := textinput.New()
-	ti.Placeholder = "Enter name..."
-	ti.Focus()
+	ti.Placeholder = "Enter value..."
+	ti.CharLimit = 0
 
-	// Initialize help
-	km := DefaultKeyMap()
-	h := help.New()
+	ta := textarea.New()
+	ta.Placeholder = "Enter value..."
+	ta.CharLimit = 0
+	ta.ShowLineNumbers = true
+	ta.SetWidth(76)
+	ta.SetHeight(12)
+
+	vp := viewport.New(76, 12)
 
 	m := &Model{
-		db:        db,
-		state:     stateBuckets,
-		table:     tbl,
-		textInput: ti,
-		help:      h,
-		keyMap:    km,
-		styles:    s,
-		showHelp:  false,
+		db:            db,
+		state:         stateBuckets,
+		pageSize:      defaultPageSize,
+		table:         tbl,
+		textInput:     ti,
+		valueArea:     ta,
+		valueViewport: vp,
+		help:          help.New(),
+		keyMap:        DefaultKeyMap(),
+		styles:        s,
 	}
 
 	return m, nil
@@ -98,90 +128,109 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) loadBuckets() tea.Msg {
-	buckets, err := m.db.GetBuckets()
+	buckets, err := m.db.GetRootBuckets()
 	if err != nil {
 		return err
 	}
-
-	return bucketsLoadedMsg{buckets}
+	return bucketsLoadedMsg{buckets: buckets}
 }
 
 type bucketsLoadedMsg struct {
-	buckets []string
+	buckets [][]byte
 }
 
-// Load key and values with support for different display modes
-func (m *Model) loadKeysAndValues(bucket string) tea.Cmd {
+func (m *Model) loadEntries(path bolt.BucketPath, startKey []byte) tea.Cmd {
+	pathCopy := path.Clone()
+	cursorCopy := bytes.Clone(startKey)
+	limit := m.pageSize
 	return func() tea.Msg {
-		keys, err := m.db.GetKeysInBucket(bucket)
+		page, err := m.db.ListEntriesPage(pathCopy, cursorCopy, limit)
 		if err != nil {
 			return err
 		}
-
-		rows := make([]table.Row, len(keys))
-		for i, k := range keys {
-			value, err := m.db.GetValue(bucket, k)
-			if err != nil {
-				rows[i] = table.Row{k, "Error: " + err.Error()}
-			} else {
-				displayValue := m.formatValue(value)
-				rows[i] = table.Row{k, displayValue}
-			}
+		return entriesLoadedMsg{
+			path:     pathCopy,
+			startKey: cursorCopy,
+			page:     page,
 		}
-
-		return keysLoadedMsg{rows}
 	}
 }
 
-type keysLoadedMsg struct {
-	rows []table.Row
+type entriesLoadedMsg struct {
+	path     bolt.BucketPath
+	startKey []byte
+	page     *bolt.PageResult
 }
 
-// formatValue formats the value according to the current display mode
-func (m *Model) formatValue(value []byte) string {
-	switch m.displayMode {
-	case DisplayBase64:
-		return base64.StdEncoding.EncodeToString(value)
-	case DisplayBase58:
-		return base58.Encode(value)
-	case DisplayHex:
-		return hex.EncodeToString(value)
-	default:
-		return string(value)
+func (m *Model) selectedEntry() (*bolt.Entry, bool) {
+	idx := m.table.Cursor()
+	if idx < 0 || idx >= len(m.entries) {
+		return nil, false
 	}
+	return &m.entries[idx], true
+}
+
+func (m *Model) resetPagination() {
+	m.currentStartKey = nil
+	m.nextCursor = nil
+	m.hasMore = false
+	m.pageHistory = nil
+}
+
+func (m *Model) buildTableRows(entries []bolt.Entry) []table.Row {
+	rows := make([]table.Row, len(entries))
+	for i, e := range entries {
+		rows[i] = table.Row{
+			formatKeyLabel(e.Key, e.IsBucket),
+			formatValuePreview(e.Value, e.IsBucket, m.displayMode),
+		}
+	}
+	return rows
+}
+
+func pathsEqual(a, b bolt.BucketPath) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// Handle global messages first
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		return m.handleWindowResize(msg)
 	case bucketsLoadedMsg:
 		return m.handleBucketsLoaded(msg)
-	case keysLoadedMsg:
-		return m.handleKeysLoaded(msg)
+	case entriesLoadedMsg:
+		return m.handleEntriesLoaded(msg)
 	case error:
 		m.err = msg
 		return m, nil
 	}
 
-	// Handle key messages
 	if msg, ok := msg.(tea.KeyMsg); ok {
-		// Handle global keys
-		if cmd := m.handleGlobalKeys(msg); cmd != nil {
+		if cmd, handled := m.handleGlobalKeys(msg); handled {
 			return m, cmd
 		}
 
-		// Handle state-specific keys
 		switch m.state {
 		case stateBuckets:
 			return m.handleBucketsState(msg)
 		case stateCreateBucket:
 			return m.handleCreateBucketState(msg)
+		case stateCreateSubBucket:
+			return m.handleCreateSubBucketState(msg)
 		case stateCreateKey:
 			return m.handleCreateKeyState(msg)
 		case stateEditValue:
 			return m.handleEditValueState(msg)
+		case stateViewValue:
+			return m.handleViewValueState(msg)
 		case stateEditBucket:
 			return m.handleEditBucketState(msg)
 		case stateEditKey:
@@ -195,13 +244,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Handle other input updates
 	var cmd tea.Cmd
 	switch m.state {
 	case stateBuckets:
 		m.table, cmd = m.table.Update(msg)
-	case stateCreateBucket, stateCreateKey, stateEditBucket, stateEditKey, stateEditValue:
+	case stateCreateBucket, stateCreateSubBucket, stateCreateKey, stateEditBucket, stateEditKey:
 		m.textInput, cmd = m.textInput.Update(msg)
+	case stateEditValue:
+		m.valueArea, cmd = m.valueArea.Update(msg)
+	case stateViewValue:
+		m.valueViewport, cmd = m.valueViewport.Update(msg)
 	}
 
 	return m, cmd
@@ -210,20 +262,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) View() string {
 	var s strings.Builder
 
-	// Title
 	s.WriteString(m.renderTitle())
 	s.WriteString("\n\n")
 
-	// Error message
 	if m.err != nil {
 		s.WriteString(m.renderError())
 		s.WriteString("\n\n")
 	}
 
-	// Main content based on state
 	s.WriteString(m.renderMainContent())
-
-	// Help
 	s.WriteString(m.renderHelp())
 
 	return lipgloss.NewStyle().Margin(1, 2).Render(s.String())
@@ -231,24 +278,26 @@ func (m *Model) View() string {
 
 func (m *Model) Close() {
 	if m.db != nil {
-		m.db.Close()
+		_ = m.db.Close()
 	}
 }
 
 // ShortHelp returns keybindings to be shown in the short help view.
-// It's part of the help.KeyMap interface.
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Enter, k.Esc, k.NewTab, k.New,
-		k.Edit, k.EditBucket, k.Delete, k.DeleteBucket, k.Settings, k.Help, k.Quit}
+	return []key.Binding{
+		k.Up, k.Down, k.Enter, k.ParentBucket,
+		k.NewTab, k.NewSubBucket, k.New,
+		k.Edit, k.EditBucket, k.Delete, k.DeleteBucket,
+		k.PrevPage, k.NextPage, k.Settings, k.Help, k.Quit,
+	}
 }
 
 // FullHelp returns keybindings for the expanded help view.
-// It's part of the help.KeyMap interface.
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.Left, k.Right}, // first column
-		{k.Enter, k.Esc, k.NewTab, k.New, k.Edit, k.EditBucket, k.Delete, k.DeleteBucket}, // second column
-		{k.PrevTab, k.NextTab, k.SelectTab, k.Settings},                                   // third column
-		{k.Help, k.Quit}, // fourth column
+		{k.Up, k.Down, k.Enter, k.ParentBucket, k.Esc},
+		{k.NewTab, k.NewSubBucket, k.New, k.Edit, k.EditBucket, k.Delete, k.DeleteBucket},
+		{k.PrevTab, k.NextTab, k.PrevPage, k.NextPage, k.Settings},
+		{k.SaveValue, k.Help, k.Quit},
 	}
 }

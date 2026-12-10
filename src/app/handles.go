@@ -1,349 +1,605 @@
 package app
 
 import (
+	"bytes"
+	"errors"
+
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/lunargon/bolt-tui/src/bolt"
 )
 
-// handleGlobalKeys handles keys that work in all states
-func (m *Model) handleGlobalKeys(msg tea.KeyMsg) tea.Cmd {
-	switch {
-	case key.Matches(msg, m.keyMap.Quit):
-		m.db.Close()
-		return tea.Quit
-	case key.Matches(msg, m.keyMap.Help):
-		m.showHelp = !m.showHelp
-		return nil
-	case key.Matches(msg, m.keyMap.Esc):
-		if m.state != stateBuckets {
-			m.state = stateBuckets
-			return nil
-		}
+func (m *Model) isTypingState() bool {
+	switch m.state {
+	case stateCreateBucket, stateCreateSubBucket, stateCreateKey, stateEditBucket, stateEditKey, stateEditValue:
+		return true
+	default:
+		return false
 	}
-	return nil
 }
 
-// handleBucketsState handles the main buckets view state
+func (m *Model) requireWritable() bool {
+	if m.db.IsReadOnly() {
+		m.err = errors.New("database is opened in read-only mode")
+		return false
+	}
+	return true
+}
+
+// handleGlobalKeys handles keys that work across states.
+func (m *Model) handleGlobalKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
+	switch {
+	case key.Matches(msg, m.keyMap.Quit):
+		m.Close()
+		return tea.Quit, true
+	case key.Matches(msg, m.keyMap.Help):
+		if !m.isTypingState() {
+			m.showHelp = !m.showHelp
+			return nil, true
+		}
+	case key.Matches(msg, m.keyMap.Esc):
+		m.err = nil
+		if m.state != stateBuckets {
+			m.textInput.Blur()
+			m.valueArea.Blur()
+			m.state = stateBuckets
+			return nil, true
+		}
+		if len(m.currentPath) > 1 {
+			m.currentPath = m.currentPath[:len(m.currentPath)-1]
+			m.resetPagination()
+			return m.loadEntries(m.currentPath, nil), true
+		}
+	}
+	return nil, false
+}
+
+// handleBucketsState handles the main buckets and entries table view.
 func (m *Model) handleBucketsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keyMap.NewTab):
+		if !m.requireWritable() {
+			return m, nil
+		}
+		m.err = nil
+		m.editEncoding = m.displayMode
+		m.editAutoHex = false
 		m.state = stateCreateBucket
 		m.textInput.SetValue("")
 		m.textInput.Focus()
 		return m, textinput.Blink
 
-	case key.Matches(msg, m.keyMap.New):
-		if len(m.buckets) > 0 {
-			m.state = stateCreateKey
-			m.textInput.SetValue("")
-			m.textInput.Focus()
-			return m, textinput.Blink
+	case key.Matches(msg, m.keyMap.NewSubBucket):
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
 		}
+		m.err = nil
+		m.editEncoding = m.displayMode
+		m.editAutoHex = false
+		m.targetBucketPath = m.currentPath.Clone()
+		m.state = stateCreateSubBucket
+		m.textInput.SetValue("")
+		m.textInput.Focus()
+		return m, textinput.Blink
+
+	case key.Matches(msg, m.keyMap.New):
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
+		}
+		m.err = nil
+		m.editEncoding = m.displayMode
+		m.editAutoHex = false
+		m.state = stateCreateKey
+		m.textInput.SetValue("")
+		m.textInput.Focus()
+		return m, textinput.Blink
 
 	case key.Matches(msg, m.keyMap.Settings):
+		m.err = nil
 		m.state = stateSettings
-		m.settingsSelection = 0
+		m.settingsSelection = int(m.displayMode)
 		return m, nil
 
 	case key.Matches(msg, m.keyMap.Edit):
-		if len(m.buckets) > 0 && len(m.table.Rows()) > 0 {
-			selectedRow := m.table.SelectedRow()
-			if selectedRow != nil {
-				m.originalKeyName = selectedRow[0]
-				m.currentKey = m.originalKeyName
-				m.textInput.SetValue(m.originalKeyName)
-				m.textInput.Focus()
-				m.state = stateEditKey
-				return m, textinput.Blink
-			}
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
 		}
-
-	case key.Matches(msg, m.keyMap.EditBucket):
-		if len(m.buckets) > 0 {
-			m.originalBucketName = m.currentBucket
-			m.textInput.SetValue(m.currentBucket)
+		entry, ok := m.selectedEntry()
+		if !ok {
+			return m, nil
+		}
+		m.err = nil
+		if entry.IsBucket {
+			m.targetBucketPath = m.currentPath.Clone()
+			m.originalBucketName = bytes.Clone(entry.Key)
+			m.editingCurrentBucket = false
+			text, usedMode, autoHex := encodeForEditor(entry.Key, m.displayMode, false)
+			m.editEncoding = usedMode
+			m.editAutoHex = autoHex
+			m.textInput.SetValue(text)
 			m.textInput.Focus()
 			m.state = stateEditBucket
 			return m, textinput.Blink
 		}
+		m.originalKeyName = bytes.Clone(entry.Key)
+		m.currentKey = bytes.Clone(entry.Key)
+		text, usedMode, autoHex := encodeForEditor(entry.Key, m.displayMode, false)
+		m.editEncoding = usedMode
+		m.editAutoHex = autoHex
+		m.textInput.SetValue(text)
+		m.textInput.Focus()
+		m.state = stateEditKey
+		return m, textinput.Blink
+
+	case key.Matches(msg, m.keyMap.EditBucket):
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
+		}
+		m.err = nil
+		if len(m.currentPath) == 1 {
+			m.targetBucketPath = nil
+		} else {
+			m.targetBucketPath = m.currentPath[:len(m.currentPath)-1].Clone()
+		}
+		m.originalBucketName = bytes.Clone(m.currentPath[len(m.currentPath)-1])
+		m.editingCurrentBucket = true
+		text, usedMode, autoHex := encodeForEditor(m.originalBucketName, m.displayMode, false)
+		m.editEncoding = usedMode
+		m.editAutoHex = autoHex
+		m.textInput.SetValue(text)
+		m.textInput.Focus()
+		m.state = stateEditBucket
+		return m, textinput.Blink
 
 	case key.Matches(msg, m.keyMap.Delete):
-		if len(m.buckets) > 0 && len(m.table.Rows()) > 0 {
-			selectedRow := m.table.SelectedRow()
-			if selectedRow != nil {
-				m.deleteKey = selectedRow[0]
-				m.state = stateConfirmDelete
-				return m, nil
-			}
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
 		}
-
-	case key.Matches(msg, m.keyMap.DeleteBucket):
-		if len(m.buckets) > 0 {
-			m.deleteBucket = m.currentBucket
+		entry, ok := m.selectedEntry()
+		if !ok {
+			return m, nil
+		}
+		m.err = nil
+		if entry.IsBucket {
+			m.deleteBucketPath = append(m.currentPath.Clone(), bytes.Clone(entry.Key))
 			m.state = stateConfirmDeleteBucket
 			return m, nil
 		}
+		m.deleteKey = bytes.Clone(entry.Key)
+		m.state = stateConfirmDelete
+		return m, nil
+
+	case key.Matches(msg, m.keyMap.DeleteBucket):
+		if len(m.currentPath) == 0 || !m.requireWritable() {
+			return m, nil
+		}
+		m.err = nil
+		m.deleteBucketPath = m.currentPath.Clone()
+		m.state = stateConfirmDeleteBucket
+		return m, nil
 
 	case key.Matches(msg, m.keyMap.PrevTab):
-		if len(m.buckets) > 0 {
+		if len(m.rootBuckets) > 0 {
+			m.err = nil
 			m.activeTab = max(0, m.activeTab-1)
-			m.currentBucket = m.buckets[m.activeTab]
-			return m, m.loadKeysAndValues(m.currentBucket)
+			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.resetPagination()
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, nil)
 		}
 
 	case key.Matches(msg, m.keyMap.NextTab):
-		if len(m.buckets) > 0 {
-			m.activeTab = min(len(m.buckets)-1, m.activeTab+1)
-			m.currentBucket = m.buckets[m.activeTab]
-			return m, m.loadKeysAndValues(m.currentBucket)
+		if len(m.rootBuckets) > 0 {
+			m.err = nil
+			m.activeTab = min(len(m.rootBuckets)-1, m.activeTab+1)
+			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.resetPagination()
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, nil)
+		}
+
+	case key.Matches(msg, m.keyMap.ParentBucket):
+		if len(m.currentPath) > 1 {
+			m.err = nil
+			m.currentPath = m.currentPath[:len(m.currentPath)-1]
+			m.resetPagination()
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, nil)
+		}
+
+	case key.Matches(msg, m.keyMap.NextPage):
+		if len(m.currentPath) > 0 && m.hasMore && len(m.nextCursor) > 0 {
+			m.err = nil
+			m.pageHistory = append(m.pageHistory, bytes.Clone(m.currentStartKey))
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, m.nextCursor)
+		}
+
+	case key.Matches(msg, m.keyMap.PrevPage):
+		if len(m.currentPath) > 0 && len(m.pageHistory) > 0 {
+			m.err = nil
+			prevStart := m.pageHistory[len(m.pageHistory)-1]
+			m.pageHistory = m.pageHistory[:len(m.pageHistory)-1]
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, prevStart)
 		}
 
 	case key.Matches(msg, m.keyMap.Enter):
-		if len(m.buckets) > 0 && len(m.table.Rows()) > 0 {
-			selectedRow := m.table.SelectedRow()
-			if selectedRow != nil {
-				m.currentKey = selectedRow[0]
-				value, err := m.db.GetValue(m.currentBucket, m.currentKey)
-				if err != nil {
-					m.err = err
-					return m, nil
-				}
-				m.textInput.SetValue(string(value))
-				m.textInput.Focus()
-				m.state = stateEditValue
-				return m, textinput.Blink
-			}
+		if len(m.currentPath) == 0 {
+			return m, nil
 		}
+		entry, ok := m.selectedEntry()
+		if !ok {
+			return m, nil
+		}
+		m.err = nil
+		if entry.IsBucket {
+			m.currentPath = append(m.currentPath, bytes.Clone(entry.Key))
+			m.resetPagination()
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, nil)
+		}
+
+		value, err := m.db.GetValue(m.currentPath, entry.Key)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		text, usedMode, autoHex := encodeForEditor(value, m.displayMode, true)
+		m.currentKey = bytes.Clone(entry.Key)
+		m.editEncoding = usedMode
+		m.editAutoHex = autoHex
+		if m.db.IsReadOnly() {
+			m.valueViewport.SetContent(text)
+			m.valueViewport.GotoTop()
+			m.state = stateViewValue
+			return m, nil
+		}
+		m.valueArea.SetValue(text)
+		m.valueArea.Focus()
+		m.state = stateEditValue
+		return m, textarea.Blink
 	}
 
-	return m, nil
+	var cmd tea.Cmd
+	m.table, cmd = m.table.Update(msg)
+	return m, cmd
 }
 
-// handleCreateBucketState handles bucket creation
 func (m *Model) handleCreateBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch {
-	case key.Matches(msg, m.keyMap.NewTab):
-		m.state = stateBuckets
-		return m, nil
-	case key.Matches(msg, m.keyMap.Enter):
-		newBucket := m.textInput.Value()
-		if newBucket != "" {
-			err := m.db.CreateBucket(newBucket)
-			if err != nil {
-				m.err = err
-				return m, nil
-			}
-			m.newlyCreatedBucket = newBucket
-			m.state = stateBuckets
-			return m, m.loadBuckets
-		}
-	}
-
-	// Update text input with the message
-	m.textInput, cmd = m.textInput.Update(msg)
-	return m, cmd
-}
-
-// handleCreateKeyState handles key creation
-func (m *Model) handleCreateKeyState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		if len(m.buckets) > 0 {
-			newKey := m.textInput.Value()
-			if newKey != "" {
-				err := m.db.PutValue(m.currentBucket, newKey, []byte(""))
-				if err != nil {
-					m.err = err
-					return m, nil
-				}
-				m.state = stateBuckets
-				return m, m.loadKeysAndValues(m.currentBucket)
-			}
-		}
-	}
-
-	// Update text input with the message
-	m.textInput, cmd = m.textInput.Update(msg)
-	return m, cmd
-}
-
-// handleEditBucketState handles bucket name editing
-func (m *Model) handleEditBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		if m.originalBucketName != "" {
-			newBucketName := m.textInput.Value()
-			if newBucketName != "" && newBucketName != m.originalBucketName {
-				err := m.db.RenameBucket(m.originalBucketName, newBucketName)
-				if err != nil {
-					m.err = err
-					return m, nil
-				}
-				m.currentBucket = newBucketName
-				m.state = stateBuckets
-				return m, m.loadBuckets
-			} else if newBucketName == m.originalBucketName {
-				m.state = stateBuckets
-				return m, nil
-			}
-		}
-	}
-
-	// Update text input with the message
-	m.textInput, cmd = m.textInput.Update(msg)
-	return m, cmd
-}
-
-// handleEditKeyState handles key name editing
-func (m *Model) handleEditKeyState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		if m.originalKeyName != "" {
-			newKeyName := m.textInput.Value()
-			if newKeyName != "" && newKeyName != m.originalKeyName {
-				err := m.db.RenameKey(m.currentBucket, m.originalKeyName, newKeyName)
-				if err != nil {
-					m.err = err
-					return m, nil
-				}
-				m.state = stateBuckets
-				return m, m.loadKeysAndValues(m.currentBucket)
-			} else if newKeyName == m.originalKeyName {
-				m.state = stateBuckets
-				return m, nil
-			}
-		}
-	}
-
-	// Update text input with the message
-	m.textInput, cmd = m.textInput.Update(msg)
-	return m, cmd
-}
-
-// handleEditValueState handles value editing
-func (m *Model) handleEditValueState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		if m.currentKey != "" {
-			newValue := m.textInput.Value()
-			if newValue != "" {
-				err := m.db.PutValue(m.currentBucket, m.currentKey, []byte(newValue))
-				if err != nil {
-					m.err = err
-					return m, nil
-				}
-				m.state = stateBuckets
-				return m, m.loadKeysAndValues(m.currentBucket)
-			}
-		}
-	}
-
-	// Update text input with the message
-	m.textInput, cmd = m.textInput.Update(msg)
-	return m, cmd
-}
-
-// handleConfirmDeleteState handles key deletion confirmation
-func (m *Model) handleConfirmDeleteState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		err := m.db.DeleteValue(m.currentBucket, m.deleteKey)
+	if key.Matches(msg, m.keyMap.Enter) {
+		rawName, err := decodeFromEditor(m.textInput.Value(), m.editEncoding)
 		if err != nil {
 			m.err = err
 			return m, nil
 		}
-		m.state = stateBuckets
-		m.deleteKey = ""
-		return m, m.loadKeysAndValues(m.currentBucket)
-	}
-	return m, nil
-}
-
-// handleConfirmDeleteBucketState handles bucket deletion confirmation
-func (m *Model) handleConfirmDeleteBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keyMap.Enter):
-		err := m.db.DeleteBucket(m.deleteBucket)
-		if err != nil {
+		if len(rawName) == 0 {
+			m.err = errors.New("bucket name cannot be empty")
+			return m, nil
+		}
+		if err := m.db.CreateBucket(nil, rawName); err != nil {
 			m.err = err
 			return m, nil
 		}
+		m.err = nil
+		m.pendingSelectBucket = bytes.Clone(rawName)
+		m.resetPagination()
+		m.textInput.Blur()
 		m.state = stateBuckets
-		m.deleteBucket = ""
-		if m.activeTab >= len(m.buckets)-1 {
-			m.activeTab = max(0, len(m.buckets)-2)
-		}
 		return m, m.loadBuckets
 	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleCreateSubBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		rawName, err := decodeFromEditor(m.textInput.Value(), m.editEncoding)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		if len(rawName) == 0 {
+			m.err = errors.New("sub-bucket name cannot be empty")
+			return m, nil
+		}
+		if err := m.db.CreateBucket(m.targetBucketPath, rawName); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.textInput.Blur()
+		m.state = stateBuckets
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleCreateKeyState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		if len(m.currentPath) == 0 {
+			return m, nil
+		}
+		rawKey, err := decodeFromEditor(m.textInput.Value(), m.editEncoding)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		if len(rawKey) == 0 {
+			m.err = errors.New("key cannot be empty")
+			return m, nil
+		}
+		if err := m.db.PutValue(m.currentPath, rawKey, []byte{}); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.textInput.Blur()
+		m.state = stateBuckets
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleEditBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		newName, err := decodeFromEditor(m.textInput.Value(), m.editEncoding)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		if len(newName) == 0 {
+			m.err = errors.New("bucket name cannot be empty")
+			return m, nil
+		}
+		if bytes.Equal(newName, m.originalBucketName) {
+			m.err = nil
+			m.textInput.Blur()
+			m.state = stateBuckets
+			return m, nil
+		}
+		if err := m.db.RenameBucket(m.targetBucketPath, m.originalBucketName, newName); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.textInput.Blur()
+		m.state = stateBuckets
+		if len(m.targetBucketPath) == 0 {
+			m.pendingSelectBucket = bytes.Clone(newName)
+			m.currentPath = nil
+			m.resetPagination()
+			return m, m.loadBuckets
+		}
+		if m.editingCurrentBucket && len(m.currentPath) > 0 {
+			m.currentPath[len(m.currentPath)-1] = bytes.Clone(newName)
+		}
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleEditKeyState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		newKey, err := decodeFromEditor(m.textInput.Value(), m.editEncoding)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		if len(newKey) == 0 {
+			m.err = errors.New("key cannot be empty")
+			return m, nil
+		}
+		if bytes.Equal(newKey, m.originalKeyName) {
+			m.err = nil
+			m.textInput.Blur()
+			m.state = stateBuckets
+			return m, nil
+		}
+		if err := m.db.RenameKey(m.currentPath, m.originalKeyName, newKey); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.textInput.Blur()
+		m.state = stateBuckets
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleEditValueState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.SaveValue) {
+		decoded, err := decodeFromEditor(m.valueArea.Value(), m.editEncoding)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
+		if err := m.db.PutValue(m.currentPath, m.currentKey, decoded); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.valueArea.Blur()
+		m.state = stateBuckets
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+
+	var cmd tea.Cmd
+	m.valueArea, cmd = m.valueArea.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleViewValueState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.valueViewport, cmd = m.valueViewport.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleConfirmDeleteState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		if err := m.db.DeleteValue(m.currentPath, m.deleteKey); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		m.deleteKey = nil
+		m.state = stateBuckets
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
 	return m, nil
 }
 
-// handleWindowResize handles window resize events
+func (m *Model) handleConfirmDeleteBucketState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keyMap.Enter) {
+		if err := m.db.DeleteBucket(m.deleteBucketPath); err != nil {
+			m.err = err
+			return m, nil
+		}
+		m.err = nil
+		deletedPath := m.deleteBucketPath
+		m.deleteBucketPath = nil
+		m.state = stateBuckets
+
+		if len(deletedPath) == 1 {
+			m.currentPath = nil
+			m.resetPagination()
+			if m.activeTab >= len(m.rootBuckets)-1 {
+				m.activeTab = max(0, len(m.rootBuckets)-2)
+			}
+			return m, m.loadBuckets
+		}
+
+		if pathsEqual(deletedPath, m.currentPath) {
+			m.currentPath = m.currentPath[:len(m.currentPath)-1]
+			m.resetPagination()
+			m.table.GotoTop()
+			return m, m.loadEntries(m.currentPath, nil)
+		}
+
+		return m, m.loadEntries(m.currentPath, m.currentStartKey)
+	}
+	return m, nil
+}
+
 func (m *Model) handleWindowResize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.width = msg.Width
 	m.height = msg.Height
-	m.table.SetWidth(msg.Width - 4)
-	m.table.SetHeight(msg.Height - 10)
+
+	tblWidth := max(20, msg.Width-6)
+	tblHeight := max(5, msg.Height-12)
+	m.table.SetWidth(tblWidth)
+	m.table.SetHeight(tblHeight)
+
+	avail := max(30, msg.Width-12)
+	keyWidth := min(48, max(18, avail*35/100))
+	valWidth := max(20, avail-keyWidth)
+	m.table.SetColumns([]table.Column{
+		{Title: "Key", Width: keyWidth},
+		{Title: "Value", Width: valWidth},
+	})
+
+	editorWidth := max(30, msg.Width-8)
+	editorHeight := max(6, msg.Height-12)
+	m.valueArea.SetWidth(editorWidth)
+	m.valueArea.SetHeight(editorHeight)
+	m.valueViewport.Width = editorWidth
+	m.valueViewport.Height = editorHeight
+
 	return m, nil
 }
 
-// handleBucketsLoaded handles the buckets loaded message
 func (m *Model) handleBucketsLoaded(msg bucketsLoadedMsg) (tea.Model, tea.Cmd) {
-	m.buckets = msg.buckets
-	if len(m.buckets) > 0 {
-		// If we just created a new bucket, find it and make it active
-		if m.newlyCreatedBucket != "" {
-			for i, bucket := range m.buckets {
-				if bucket == m.newlyCreatedBucket {
-					m.activeTab = i
-					m.newlyCreatedBucket = ""
-					break
-				}
+	m.rootBuckets = msg.buckets
+	if len(m.rootBuckets) == 0 {
+		m.activeTab = 0
+		m.currentPath = nil
+		m.entries = nil
+		m.resetPagination()
+		m.table.SetRows([]table.Row{})
+		return m, nil
+	}
+
+	if len(m.pendingSelectBucket) > 0 {
+		for i, bucket := range m.rootBuckets {
+			if bytes.Equal(bucket, m.pendingSelectBucket) {
+				m.activeTab = i
+				m.currentPath = bolt.BucketPath{bytes.Clone(bucket)}
+				break
 			}
 		}
+		m.pendingSelectBucket = nil
+	}
 
-		// If we have a current bucket name (e.g., after renaming), find its new index
-		if m.currentBucket != "" {
-			for i, bucket := range m.buckets {
-				if bucket == m.currentBucket {
-					m.activeTab = i
-					break
-				}
+	if len(m.currentPath) > 0 {
+		found := false
+		for i, bucket := range m.rootBuckets {
+			if bytes.Equal(bucket, m.currentPath[0]) {
+				m.activeTab = i
+				found = true
+				break
 			}
 		}
-
-		// Ensure activeTab is within bounds
-		if m.activeTab >= len(m.buckets) {
-			m.activeTab = len(m.buckets) - 1
+		if !found {
+			m.activeTab = min(m.activeTab, len(m.rootBuckets)-1)
+			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.resetPagination()
+		}
+	} else {
+		if m.activeTab >= len(m.rootBuckets) {
+			m.activeTab = len(m.rootBuckets) - 1
 		}
 		if m.activeTab < 0 {
 			m.activeTab = 0
 		}
+		m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+		m.resetPagination()
+	}
 
-		m.currentBucket = m.buckets[m.activeTab]
-		return m, m.loadKeysAndValues(m.currentBucket)
+	return m, m.loadEntries(m.currentPath, m.currentStartKey)
+}
+
+func (m *Model) handleEntriesLoaded(msg entriesLoadedMsg) (tea.Model, tea.Cmd) {
+	if !pathsEqual(msg.path, m.currentPath) {
+		return m, nil
+	}
+
+	if len(msg.page.Entries) == 0 && len(m.pageHistory) > 0 {
+		prevStart := m.pageHistory[len(m.pageHistory)-1]
+		m.pageHistory = m.pageHistory[:len(m.pageHistory)-1]
+		return m, m.loadEntries(m.currentPath, prevStart)
+	}
+
+	m.entries = msg.page.Entries
+	m.currentStartKey = bytes.Clone(msg.startKey)
+	m.nextCursor = bytes.Clone(msg.page.NextCursor)
+	m.hasMore = msg.page.HasMore
+
+	rows := m.buildTableRows(m.entries)
+	m.table.SetRows(rows)
+	if len(rows) > 0 && m.table.Cursor() >= len(rows) {
+		m.table.SetCursor(len(rows) - 1)
 	}
 	return m, nil
 }
 
-// handleKeysLoaded handles the keys loaded message
-func (m *Model) handleKeysLoaded(msg keysLoadedMsg) (tea.Model, tea.Cmd) {
-	m.table.SetRows(msg.rows)
-	return m, nil
-}
-
-// handleSettingsState handles the settings view
 func (m *Model) handleSettingsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keyMap.Up):
@@ -352,7 +608,7 @@ func (m *Model) handleSettingsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case key.Matches(msg, m.keyMap.Down):
-		if m.settingsSelection < 3 { // 4 display modes (0-3)
+		if m.settingsSelection < 3 {
 			m.settingsSelection++
 		}
 		return m, nil
@@ -360,9 +616,8 @@ func (m *Model) handleSettingsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.displayMode = DisplayMode(m.settingsSelection)
 		m.state = stateBuckets
 		m.textInput.Blur()
-		// Reload current bucket with new display mode
-		if len(m.buckets) > 0 {
-			return m, m.loadKeysAndValues(m.currentBucket)
+		if len(m.currentPath) > 0 {
+			m.table.SetRows(m.buildTableRows(m.entries))
 		}
 		return m, nil
 	}

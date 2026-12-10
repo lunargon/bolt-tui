@@ -7,9 +7,10 @@ A Terminal User Interface (TUI) for viewing and managing BoltDB files. Built wit
 
 ## Features
 
-- 🗂️ **Interactive File Picker**: Browse and select BoltDB files from your filesystem
-- 📊 **Database Browser**: View all buckets and their key-value pairs
-- ✏️ **Edit Operations**: Create, update, and delete buckets and keys
+- 🗂️ **Interactive File Picker**: Browse and select BoltDB/bbolt files regardless of extension (toggle hidden files with `.`)
+- 📊 **Database Browser & Nested Buckets**: View root buckets, drill down into nested sub-buckets with breadcrumbs, and paginate large buckets with cursor pagination
+- 🔒 **Read-Only Mode (`-r` / `--read-only`)**: Inspect production backups safely with concurrent read-only locking
+- ✏️ **Binary-Safe & Multiline Editing**: Automatic Hex fallback for non-UTF8 binary keys/values, multiline value editor (`Ctrl+S` to save), and safe zero-copy cloning
 - ⌨️ **Keyboard Navigation**: Full keyboard support with intuitive shortcuts
 - 🔍 **Help System**: Built-in help to guide you through available commands
 - 📑 **Tab Navigation**: Organize your work with multiple tabs
@@ -66,6 +67,13 @@ Or using flags:
 ./bolt-tui -d .
 ```
 
+Open a database in read-only mode:
+
+```bash
+./bolt-tui -r /path/to/your/database.db
+./bolt-tui --read-only
+```
+
 ### Display Modes
 
 The application supports multiple data display modes:
@@ -101,17 +109,22 @@ Access display mode settings with `Ctrl+o`.
 #### Bucket Operations
 | Key | Action |
 |-----|--------|
-| `Ctrl+t` | Create new bucket |
-| `Ctrl+b` | Edit bucket name |
-| `Ctrl+r` | Remove bucket |
+| `Ctrl+t` | Create new root bucket |
+| `N` | Create nested sub-bucket in current bucket |
+| `Ctrl+b` | Rename current bucket |
+| `Ctrl+r` | Remove current bucket (recursive) |
+| `Backspace` | Navigate up to parent bucket |
+| `[` / `PgUp` | Previous page |
+| `]` / `PgDn` | Next page |
 
 #### Key-Value Operations
 | Key | Action |
 |-----|--------|
 | `Ctrl+n` | Create new key |
-| `Ctrl+e` | Edit key name |
-| `Ctrl+d` | Delete key |
-| `Enter` | Edit value (when key selected) |
+| `Ctrl+e` | Rename selected key or sub-bucket |
+| `Ctrl+d` | Delete selected key or sub-bucket |
+| `Enter` | Open sub-bucket / Edit or inspect value |
+| `Ctrl+s` | Save value in multiline editor |
 
 ## Project Structure
 

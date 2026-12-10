@@ -30,12 +30,13 @@ var rootCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		filePath, _ := cmd.Flags().GetString("file")
 		dirFlag, _ := cmd.Flags().GetString("dir")
+		readOnly, _ := cmd.Flags().GetBool("read-only")
 
 		switch {
 		case filePath != "":
-			openDatabaseFile(filePath)
+			openDatabaseFile(filePath, readOnly)
 		case dirFlag != "":
-			openFilePicker(dirFlag)
+			openFilePicker(dirFlag, readOnly)
 		case len(args) == 1:
 			absPath, err := filepath.Abs(args[0])
 			if err != nil {
@@ -48,17 +49,17 @@ var rootCmd = &cobra.Command{
 				os.Exit(1)
 			}
 			if info.IsDir() {
-				openFilePicker(absPath)
+				openFilePicker(absPath, readOnly)
 			} else {
-				openDatabaseFile(absPath)
+				openDatabaseFile(absPath, readOnly)
 			}
 		default:
-			openFilePicker(".")
+			openFilePicker(".", readOnly)
 		}
 	},
 }
 
-func openDatabaseFile(filePath string) {
+func openDatabaseFile(filePath string, readOnly bool) {
 	absPath, err := filepath.Abs(filePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error getting absolute path: %v\n", err)
@@ -70,11 +71,12 @@ func openDatabaseFile(filePath string) {
 		os.Exit(1)
 	}
 
-	appModel, err := app.New(absPath)
+	appModel, err := app.NewWithOptions(absPath, app.Options{ReadOnly: readOnly})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
 		os.Exit(1)
 	}
+	defer appModel.Close()
 
 	p := tea.NewProgram(appModel, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
@@ -83,7 +85,7 @@ func openDatabaseFile(filePath string) {
 	}
 }
 
-func openFilePicker(dirPath string) {
+func openFilePicker(dirPath string, readOnly bool) {
 	var startDir string
 	if dirPath == "." || dirPath == "" {
 		currentDir, err := os.Getwd()
@@ -118,6 +120,7 @@ func openFilePicker(dirPath string) {
 
 	m := FilePickerModel{
 		filepicker: fp,
+		readOnly:   readOnly,
 	}
 
 	p := tea.NewProgram(&m, tea.WithAltScreen())
@@ -139,6 +142,7 @@ func clearErrorAfter(t time.Duration) tea.Cmd {
 type FilePickerModel struct {
 	filepicker   filepicker.Model
 	selectedFile string
+	readOnly     bool
 	quitting     bool
 	err          error
 }
@@ -178,7 +182,7 @@ func (m *FilePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
 		}
 
-		appModel, err := app.New(path)
+		appModel, err := app.NewWithOptions(path, app.Options{ReadOnly: m.readOnly})
 		if err != nil {
 			m.err = err
 			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
@@ -201,9 +205,14 @@ func (m *FilePickerModel) View() string {
 		hiddenState = "hidden: on"
 	}
 
+	title := "Select a BoltDB / bbolt file"
+	if m.readOnly {
+		title += " [READ-ONLY]"
+	}
+
 	var s strings.Builder
 	s.WriteString("\n  ")
-	s.WriteString(pickerTitleStyle.Render("Select a BoltDB / bbolt file"))
+	s.WriteString(pickerTitleStyle.Render(title))
 	s.WriteString("  ")
 	s.WriteString(pickerPathStyle.Render(m.filepicker.CurrentDirectory))
 	s.WriteString("\n")
@@ -225,6 +234,7 @@ func (m *FilePickerModel) View() string {
 func Execute() {
 	rootCmd.PersistentFlags().StringP("file", "f", "", "Path to BoltDB file to open directly")
 	rootCmd.PersistentFlags().StringP("dir", "d", "", "Starting directory for file picker (use '.' for current directory)")
+	rootCmd.PersistentFlags().BoolP("read-only", "r", false, "Open database in read-only mode")
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
