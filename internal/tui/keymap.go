@@ -2,127 +2,162 @@ package tui
 
 import "github.com/charmbracelet/bubbles/key"
 
-// KeyMap defines the keyboard shortcuts used across the TUI.
+// KeyMap defines the single-key lazygit-style shortcuts used across bolt-tui.
 type KeyMap struct {
 	Up           key.Binding
 	Down         key.Binding
 	Left         key.Binding
 	Right        key.Binding
-	NewTab       key.Binding
-	NewSubBucket key.Binding
-	New          key.Binding
-	Delete       key.Binding
-	DeleteBucket key.Binding
 	Enter        key.Binding
 	Esc          key.Binding
-	ParentBucket key.Binding
-	Quit         key.Binding
-	Help         key.Binding
-	PrevTab      key.Binding
-	NextTab      key.Binding
+	Back         key.Binding
+	Pane1        key.Binding
+	Pane2        key.Binding
+	Pane3        key.Binding
+	NextPane     key.Binding
+	PrevPane     key.Binding
+	ToggleBucket key.Binding
+	TogglePrev   key.Binding
 	PrevPage     key.Binding
 	NextPage     key.Binding
-	SelectTab    key.Binding
+	Add          key.Binding
+	NewSubBucket key.Binding
 	Edit         key.Binding
-	EditBucket   key.Binding
-	Settings     key.Binding
-	SaveValue    key.Binding
+	ExtEditor    key.Binding
+	Rename       key.Binding
+	RenameBucket key.Binding
+	Delete       key.Binding
+	DeleteBucket key.Binding
+	YankValue    key.Binding
+	YankKey      key.Binding
+	CycleMode    key.Binding
+	SelectMode   key.Binding
+	Help         key.Binding
+	Quit         key.Binding
 }
 
-// DefaultKeyMap returns the default keyboard bindings for bolt-tui.
+// DefaultKeyMap returns the default single-key shortcuts for bolt-tui.
 func DefaultKeyMap() KeyMap {
 	return KeyMap{
 		Up: key.NewBinding(
 			key.WithKeys("up", "k"),
-			key.WithHelp("↑/k", "move up"),
+			key.WithHelp("k/↑", "move up"),
 		),
 		Down: key.NewBinding(
 			key.WithKeys("down", "j"),
-			key.WithHelp("↓/j", "move down"),
+			key.WithHelp("j/↓", "move down"),
 		),
 		Left: key.NewBinding(
 			key.WithKeys("left", "h"),
-			key.WithHelp("←/h", "move left"),
+			key.WithHelp("h/←", "left / parent"),
 		),
 		Right: key.NewBinding(
 			key.WithKeys("right", "l"),
-			key.WithHelp("→/l", "move right"),
-		),
-		NewTab: key.NewBinding(
-			key.WithKeys("ctrl+t"),
-			key.WithHelp("ctrl+t", "new bucket"),
-		),
-		NewSubBucket: key.NewBinding(
-			key.WithKeys("N"),
-			key.WithHelp("N", "new sub-bucket"),
-		),
-		New: key.NewBinding(
-			key.WithKeys("ctrl+n"),
-			key.WithHelp("ctrl+n", "new key"),
-		),
-		Delete: key.NewBinding(
-			key.WithKeys("ctrl+d"),
-			key.WithHelp("ctrl+d", "delete item"),
-		),
-		DeleteBucket: key.NewBinding(
-			key.WithKeys("ctrl+r"),
-			key.WithHelp("ctrl+r", "remove bucket"),
+			key.WithHelp("l/→", "right / open"),
 		),
 		Enter: key.NewBinding(
 			key.WithKeys("enter"),
-			key.WithHelp("enter", "open/confirm"),
+			key.WithHelp("enter", "open / save"),
 		),
 		Esc: key.NewBinding(
 			key.WithKeys("esc"),
-			key.WithHelp("esc", "back"),
+			key.WithHelp("esc", "cancel / back"),
 		),
-		ParentBucket: key.NewBinding(
+		Back: key.NewBinding(
 			key.WithKeys("backspace"),
 			key.WithHelp("backspace", "up bucket"),
 		),
-		Quit: key.NewBinding(
-			key.WithKeys("ctrl+c"),
-			key.WithHelp("ctrl+c", "quit"),
+		Pane1: key.NewBinding(
+			key.WithKeys("1"),
+			key.WithHelp("1", "focus buckets"),
 		),
-		Help: key.NewBinding(
-			key.WithKeys("?"),
-			key.WithHelp("?", "toggle help"),
+		Pane2: key.NewBinding(
+			key.WithKeys("2"),
+			key.WithHelp("2", "focus keys"),
 		),
-		PrevTab: key.NewBinding(
-			key.WithKeys("shift+tab"),
-			key.WithHelp("shift+tab", "previous tab"),
+		Pane3: key.NewBinding(
+			key.WithKeys("3"),
+			key.WithHelp("3", "focus preview"),
 		),
-		NextTab: key.NewBinding(
+		NextPane: key.NewBinding(
 			key.WithKeys("tab"),
-			key.WithHelp("tab", "next tab"),
+			key.WithHelp("tab", "next pane"),
+		),
+		PrevPane: key.NewBinding(
+			key.WithKeys("shift+tab"),
+			key.WithHelp("shift+tab", "prev pane"),
+		),
+		ToggleBucket: key.NewBinding(
+			key.WithKeys("b"),
+			key.WithHelp("b", "toggle buckets pane"),
+		),
+		TogglePrev: key.NewBinding(
+			key.WithKeys("p"),
+			key.WithHelp("p", "toggle preview pane"),
 		),
 		PrevPage: key.NewBinding(
 			key.WithKeys("[", "pgup"),
-			key.WithHelp("[/pgup", "prev page"),
+			key.WithHelp("[", "prev page"),
 		),
 		NextPage: key.NewBinding(
 			key.WithKeys("]", "pgdown"),
-			key.WithHelp("]/pgdn", "next page"),
+			key.WithHelp("]", "next page"),
 		),
-		SelectTab: key.NewBinding(
-			key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9"),
-			key.WithHelp("1-9", "select tab"),
+		Add: key.NewBinding(
+			key.WithKeys("a"),
+			key.WithHelp("a", "add bucket / key+value"),
 		),
-		EditBucket: key.NewBinding(
-			key.WithKeys("ctrl+b"),
-			key.WithHelp("ctrl+b", "rename current bucket"),
+		NewSubBucket: key.NewBinding(
+			key.WithKeys("n", "N"),
+			key.WithHelp("n", "new sub-bucket"),
 		),
 		Edit: key.NewBinding(
-			key.WithKeys("ctrl+e"),
-			key.WithHelp("ctrl+e", "rename key/sub-bucket"),
+			key.WithKeys("e"),
+			key.WithHelp("e", "edit value"),
 		),
-		Settings: key.NewBinding(
-			key.WithKeys("ctrl+o"),
-			key.WithHelp("ctrl+o", "settings"),
+		ExtEditor: key.NewBinding(
+			key.WithKeys("E"),
+			key.WithHelp("E", "open in $EDITOR"),
 		),
-		SaveValue: key.NewBinding(
-			key.WithKeys("ctrl+s"),
-			key.WithHelp("ctrl+s", "save value"),
+		Rename: key.NewBinding(
+			key.WithKeys("r"),
+			key.WithHelp("r", "rename selected"),
+		),
+		RenameBucket: key.NewBinding(
+			key.WithKeys("R"),
+			key.WithHelp("R", "rename current bucket"),
+		),
+		Delete: key.NewBinding(
+			key.WithKeys("d"),
+			key.WithHelp("d", "delete selected"),
+		),
+		DeleteBucket: key.NewBinding(
+			key.WithKeys("D"),
+			key.WithHelp("D", "delete current bucket"),
+		),
+		YankValue: key.NewBinding(
+			key.WithKeys("y"),
+			key.WithHelp("y", "copy value"),
+		),
+		YankKey: key.NewBinding(
+			key.WithKeys("Y"),
+			key.WithHelp("Y", "copy key"),
+		),
+		CycleMode: key.NewBinding(
+			key.WithKeys("m"),
+			key.WithHelp("m", "cycle display mode"),
+		),
+		SelectMode: key.NewBinding(
+			key.WithKeys("M", "ctrl+o"),
+			key.WithHelp("M", "choose display mode"),
+		),
+		Help: key.NewBinding(
+			key.WithKeys("?"),
+			key.WithHelp("?", "help"),
+		),
+		Quit: key.NewBinding(
+			key.WithKeys("q", "ctrl+c"),
+			key.WithHelp("q", "quit"),
 		),
 	}
 }

@@ -35,9 +35,10 @@
 //
 // # Key Features
 //
+//   - Lazygit-inspired 3-pane workspace ([1] Buckets, [2] Keys, [3] Live Preview)
+//   - Smart Auto-Decoder (pretty JSON, Gzip decompression, schema-less Protobuf wire, uint64/timestamps, canonical Hexdump)
+//   - Single-key shortcuts (a, n, e, E, r, d, y, m, ?, q) with universal Enter-to-save editing
 //   - Powered by go.etcd.io/bbolt with pre-open magic-header validation
 //   - Safe read-only mode (-r / --read-only) allowing concurrent inspection
-//   - Recursive nested bucket drill-down with breadcrumb navigation
-//   - Single-transaction cursor pagination for large buckets
-//   - Binary-safe key/value handling with String, Base64, Base58, and Hex modes
+//   - Recursive nested bucket drill-down and single-transaction cursor pagination
 package main

@@ -1,51 +1,128 @@
-// Package styles defines Lip Gloss styling primitives for the bolt-tui interface.
+// Package styles defines Lip Gloss high-contrast styling primitives for the bolt-tui interface.
 package styles
 
 import "github.com/charmbracelet/lipgloss"
 
-// Styles defines UI styles used across the TUI views.
+// Styles defines all UI styles used across the 3-pane workspace, modals, and status bars.
 type Styles struct {
-	Tab            lipgloss.Style
-	ActiveTab      lipgloss.Style
-	TabBorder      lipgloss.Style
-	TabBorderRight lipgloss.Style
-	Header         lipgloss.Style
-	Cell           lipgloss.Style
-	Selected       lipgloss.Style
-	Help           lipgloss.Style
-	Title          lipgloss.Style
+	AppBadge      lipgloss.Style
+	FilePath      lipgloss.Style
+	ReadOnlyBadge lipgloss.Style
+	ModeBadge     lipgloss.Style
+
+	ActivePaneBorder   lipgloss.Style
+	InactivePaneBorder lipgloss.Style
+	ActivePaneTitle    lipgloss.Style
+	InactivePaneTitle  lipgloss.Style
+
+	TableHeader           lipgloss.Style
+	Cell                  lipgloss.Style
+	SelectedFocused       lipgloss.Style
+	SelectedBlurred       lipgloss.Style
+	BucketItem            lipgloss.Style
+	BucketSelectedFocused lipgloss.Style
+	BucketSelectedBlurred lipgloss.Style
+
+	PreviewHeader lipgloss.Style
+	ModalBox      lipgloss.Style
+	DangerModal   lipgloss.Style
+	ModalTitle    lipgloss.Style
+	FieldLabel    lipgloss.Style
+	KeyHintKey    lipgloss.Style
+	KeyHintDesc   lipgloss.Style
+	ToastSuccess  lipgloss.Style
+	ToastError    lipgloss.Style
+	Muted         lipgloss.Style
 }
 
-// TableStyle defines the outer border styling for the key-value table and value viewport.
-var TableStyle = lipgloss.NewStyle().
-	BorderStyle(lipgloss.NormalBorder()).
-	BorderForeground(lipgloss.Color("240")).
-	BorderTop(true).
-	BorderBottom(true).
-	BorderRight(true).
-	BorderLeft(true)
-
-// DefaultStyles returns the default style configuration for bolt-tui.
+// DefaultStyles returns the default high-contrast lazygit-inspired theme for bolt-tui.
 func DefaultStyles() Styles {
-	tab := lipgloss.NewStyle().Padding(0, 2)
-	activeTab := tab.Copy().Bold(true).Foreground(lipgloss.Color("#1E88E5"))
-	tabBorder := lipgloss.NewStyle().Foreground(lipgloss.Color("#BBBBBB"))
-	tabBorderRight := tabBorder.Copy().BorderRight(true)
-	header := lipgloss.NewStyle().Bold(true).Padding(0, 1).Foreground(lipgloss.Color("#3949AB"))
-	cell := lipgloss.NewStyle().Padding(0, 1)
-	selected := lipgloss.NewStyle().Padding(0, 1).Background(lipgloss.Color("#1E88E5")).Foreground(lipgloss.Color("#FFFFFF"))
-	help := lipgloss.NewStyle().Foreground(lipgloss.Color("#626262"))
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#3949AB")).Padding(1, 2)
-
 	return Styles{
-		Tab:            tab,
-		ActiveTab:      activeTab,
-		TabBorder:      tabBorder,
-		TabBorderRight: tabBorderRight,
-		Header:         header,
-		Cell:           cell,
-		Selected:       selected,
-		Help:           help,
-		Title:          title,
+		AppBadge: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#0F172A")).
+			Background(lipgloss.Color("#38BDF8")).
+			Padding(0, 1),
+		FilePath: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#E2E8F0")),
+		ReadOnlyBadge: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#0F172A")).
+			Background(lipgloss.Color("#F59E0B")).
+			Padding(0, 1),
+		ModeBadge: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#38BDF8")),
+
+		ActivePaneBorder: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#38BDF8")),
+		InactivePaneBorder: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#4B5563")),
+		ActivePaneTitle: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#38BDF8")),
+		InactivePaneTitle: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#9CA3AF")),
+
+		TableHeader: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#7DD3FC")).
+			Padding(0, 1),
+		Cell: lipgloss.NewStyle().
+			Padding(0, 1),
+		SelectedFocused: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Background(lipgloss.Color("#0284C7")).
+			Padding(0, 1),
+		SelectedBlurred: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#E2E8F0")).
+			Background(lipgloss.Color("#334155")).
+			Padding(0, 1),
+
+		BucketItem: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#CBD5E1")),
+		BucketSelectedFocused: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Background(lipgloss.Color("#0284C7")),
+		BucketSelectedBlurred: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#E2E8F0")).
+			Background(lipgloss.Color("#334155")),
+
+		PreviewHeader: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#7DD3FC")),
+		ModalBox: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#38BDF8")).
+			Padding(1, 2),
+		DangerModal: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#F87171")).
+			Padding(1, 2),
+		ModalTitle: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#38BDF8")),
+		FieldLabel: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#E2E8F0")),
+		KeyHintKey: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#38BDF8")),
+		KeyHintDesc: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#9CA3AF")),
+		ToastSuccess: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#34D399")),
+		ToastError: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#F87171")),
+		Muted: lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#6B7280")),
 	}
 }
