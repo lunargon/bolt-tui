@@ -1,4 +1,4 @@
-package bolt
+package store
 
 import (
 	"bytes"

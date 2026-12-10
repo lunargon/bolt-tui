@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/lunargon/bolt-tui/src/cmd"
+	"github.com/lunargon/bolt-tui/internal/cli"
 )
 
 func main() {
-	cmd.Execute()
+	cli.Execute()
 }
