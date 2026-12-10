@@ -1,0 +1,139 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/filepicker"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/lunargon/bolt-tui/internal/store"
+	"github.com/lunargon/bolt-tui/internal/tui"
+)
+
+var (
+	pickerTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#3949AB"))
+	pickerPathStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#1E88E5"))
+	pickerHintStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#626262"))
+	pickerErrorStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#E53935"))
+)
+
+func openFilePicker(startDir string, readOnly bool) error {
+	fp := filepicker.New()
+	fp.Cursor = "->"
+	fp.ShowSize = true
+	fp.ShowPermissions = false
+	fp.CurrentDirectory = startDir
+
+	m := FilePickerModel{
+		filepicker: fp,
+		readOnly:   readOnly,
+	}
+
+	p := tea.NewProgram(&m, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		return fmt.Errorf("error running program: %w", err)
+	}
+	return nil
+}
+
+type clearErrorMsg struct{}
+
+func clearErrorAfter(t time.Duration) tea.Cmd {
+	return tea.Tick(t, func(_ time.Time) tea.Msg {
+		return clearErrorMsg{}
+	})
+}
+
+// FilePickerModel represents the Bubble Tea state for selecting a BoltDB file.
+type FilePickerModel struct {
+	filepicker   filepicker.Model
+	selectedFile string
+	readOnly     bool
+	quitting     bool
+	err          error
+}
+
+// Init initializes the file picker by scanning the starting directory.
+func (m *FilePickerModel) Init() tea.Cmd {
+	return m.filepicker.Init()
+}
+
+// Update handles user input and directory selection events in the file picker.
+func (m *FilePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		h := max(5, msg.Height-6)
+		m.filepicker.SetHeight(h)
+	case clearErrorMsg:
+		m.err = nil
+		return m, nil
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "q":
+			m.quitting = true
+			return m, tea.Quit
+		case ".":
+			m.filepicker.ShowHidden = !m.filepicker.ShowHidden
+			return m, m.filepicker.Init()
+		}
+	}
+
+	var cmd tea.Cmd
+	m.filepicker, cmd = m.filepicker.Update(msg)
+
+	if didSelect, path := m.filepicker.DidSelectFile(msg); didSelect {
+		if err := store.ValidateFile(path); err != nil {
+			m.err = err
+			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
+		}
+
+		appModel, err := tui.NewWithOptions(path, tui.Options{ReadOnly: m.readOnly})
+		if err != nil {
+			m.err = err
+			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
+		}
+
+		m.selectedFile = path
+		return appModel, appModel.Init()
+	}
+
+	return m, cmd
+}
+
+// View renders the file picker interface.
+func (m *FilePickerModel) View() string {
+	if m.quitting {
+		return ""
+	}
+
+	hiddenState := "hidden: off"
+	if m.filepicker.ShowHidden {
+		hiddenState = "hidden: on"
+	}
+
+	title := "Select a BoltDB / bbolt file"
+	if m.readOnly {
+		title += " [READ-ONLY]"
+	}
+
+	var s strings.Builder
+	s.WriteString("\n  ")
+	s.WriteString(pickerTitleStyle.Render(title))
+	s.WriteString("  ")
+	s.WriteString(pickerPathStyle.Render(m.filepicker.CurrentDirectory))
+	s.WriteString("\n")
+	if m.err != nil {
+		s.WriteString("\n  ")
+		s.WriteString(pickerErrorStyle.Render(fmt.Sprintf("Error: %v", m.err)))
+		s.WriteString("\n")
+	}
+	s.WriteString("\n")
+	s.WriteString(m.filepicker.View())
+	s.WriteString("\n  ")
+	s.WriteString(pickerHintStyle.Render(fmt.Sprintf(". toggle hidden (%s) • enter select • q quit", hiddenState)))
+	s.WriteString("\n")
+
+	return s.String()
+}
