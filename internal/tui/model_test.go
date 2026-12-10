@@ -634,3 +634,25 @@ func TestExternalEditor_NoChangeAndVimTrailingNewline(t *testing.T) {
 		})
 	}
 }
+
+func TestEntrySummariesComputedOncePerLoad(t *testing.T) {
+	m := openValuesModel(t, map[string][]byte{"a": []byte("1"), "b": []byte(`{"x":1}`)})
+	if len(m.entrySummaries) != len(m.entries) || m.entrySummaries[1] != "JSON • 7B" {
+		t.Fatalf("unexpected summaries %q for %d entries", m.entrySummaries, len(m.entries))
+	}
+
+	// Resizing, toggling panes and changing mode reuse the cached summaries.
+	m.entrySummaries[0] = "cached"
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	_, _ = m.Update(sendRune('p'))
+	_, _ = m.Update(sendRune('m'))
+	if got := m.table.Rows()[0][1]; got != "cached" {
+		t.Fatalf("expected the cached summary to be reused, got %q", got)
+	}
+
+	// A reload recomputes them.
+	drainCmd(t, m, m.loadEntries(m.currentPath, nil))
+	if got := m.table.Rows()[0][1]; got != "String • 1B" {
+		t.Fatalf("expected recomputed summary after reload, got %q", got)
+	}
+}

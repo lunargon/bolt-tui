@@ -45,6 +45,10 @@ type Model struct {
 	bucketTop   int
 	currentPath store.BucketPath
 	entries     []store.Entry
+	// entrySummaries caches DetectSummary for entries (same order). It is
+	// computed once per page load: resizing, toggling panes or changing the
+	// display mode rebuild the table rows without re-scanning every value.
+	entrySummaries []string
 
 	pageSize        int
 	currentStartKey []byte
@@ -276,7 +280,12 @@ func (m *Model) buildTableRows(entries []store.Entry) []table.Row {
 	rows := make([]table.Row, len(entries))
 	for i, e := range entries {
 		keyLabel := decoder.FormatKeyLabel(e.Key, e.IsBucket)
-		summary := decoder.DetectSummary(e.Value, e.IsBucket)
+		var summary string
+		if i < len(m.entrySummaries) {
+			summary = m.entrySummaries[i]
+		} else {
+			summary = decoder.DetectSummary(e.Value, e.IsBucket)
+		}
 		if m.showPreviewPane {
 			rows[i] = table.Row{keyLabel, summary}
 		} else {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDetectSummaryAndFormatPreview(t *testing.T) {
@@ -265,4 +266,128 @@ func TestGzipTruncationReported(t *testing.T) {
 
 func tail(s string) string {
 	return s[max(0, len(s)-120):]
+}
+
+func BenchmarkFormatPreview5MBJSON(b *testing.B) {
+	val := jsonOfSize(5 * 1024 * 1024)
+	b.SetBytes(int64(len(val)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = FormatPreview(val, false, ModeAuto)
+	}
+}
+
+func BenchmarkDetectSummary5MBJSON(b *testing.B) {
+	val := jsonOfSize(5 * 1024 * 1024)
+	b.SetBytes(int64(len(val)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = DetectSummary(val, false)
+	}
+}
+
+func assertBodyCapped(t *testing.T, label, body string) {
+	t.Helper()
+	// Allow for the trailing notes appended after the capped content.
+	const slack = 512
+	if len(body) > maxPreviewBodyBytes+slack {
+		t.Errorf("%s: body is %d bytes, want <= %d", label, len(body), maxPreviewBodyBytes+slack)
+	}
+	if lines := strings.Count(body, "\n") + 1; lines > maxPreviewBodyLines+4 {
+		t.Errorf("%s: body has %d lines, want <= %d", label, lines, maxPreviewBodyLines+4)
+	}
+}
+
+func TestLargeJSONNotPrettyPrinted(t *testing.T) {
+	big := jsonOfSize(5 * 1024 * 1024)
+
+	hdr, body := FormatPreview(big, false, ModeAuto)
+	if !strings.HasPrefix(hdr, "JSON (5.0MB") || !strings.Contains(hdr, "too large") {
+		t.Errorf("header = %q", hdr)
+	}
+	if !strings.HasPrefix(body, `{"items":[{"id":0,"name":"item-0"}`) {
+		t.Errorf("body should start with the raw JSON, got %q", body[:min(len(body), 60)])
+	}
+	if !strings.Contains(body, "truncated") {
+		t.Errorf("body tail %q should note truncation", tail(body))
+	}
+	assertBodyCapped(t, "5MB JSON", body)
+
+	if got := DetectSummary(big, false); got != "JSON? • 5.0MB" {
+		t.Errorf("DetectSummary(5MB JSON) = %q, want %q", got, "JSON? • 5.0MB")
+	}
+	if !IsJSON(big) {
+		t.Error("IsJSON should still recognise large JSON by sniffing")
+	}
+
+	// Large values are sniffed, not validated: braces at both ends are required.
+	if IsJSON(append([]byte("{"), bytes.Repeat([]byte("x"), maxPrettyJSONBytes)...)) {
+		t.Error("large value without a closing brace should not look like JSON")
+	}
+	// Large binary that happens to be wrapped in braces is not shown as JSON.
+	binBlob := append(append([]byte("{"), bytes.Repeat([]byte{0x00, 0xff}, maxPrettyJSONBytes)...), '}')
+	if hdr, _ := FormatPreview(binBlob, false, ModeAuto); strings.HasPrefix(hdr, "JSON") {
+		t.Errorf("binary blob previewed as %q", hdr)
+	}
+
+	// Small JSON is still validated and pretty-printed.
+	small := []byte(`{"name":"Alice","tags":["a","b"]}`)
+	hdr, body = FormatPreview(small, false, ModeAuto)
+	if hdr != "JSON (33B)" || !strings.Contains(body, "\n  \"tags\": [\n    \"a\",") {
+		t.Errorf("small JSON: hdr=%q body=%q", hdr, body)
+	}
+	if got := DetectSummary(small, false); got != "JSON • 33B" {
+		t.Errorf("DetectSummary(small JSON) = %q", got)
+	}
+	if IsJSON([]byte(`{"broken":`)) || IsJSON([]byte(`{"a":1,}`)) {
+		t.Error("small invalid JSON must still be rejected")
+	}
+
+	// Mid-size JSON (validated) is pretty-printed, but the output is capped.
+	mid := jsonOfSize(200 * 1024)
+	hdr, body = FormatPreview(mid, false, ModeAuto)
+	if hdr != "JSON (200.0KB)" || !strings.Contains(body, "preview limited to") {
+		t.Errorf("mid JSON: hdr=%q tail=%q", hdr, tail(body))
+	}
+	assertBodyCapped(t, "200KB JSON", body)
+}
+
+func TestPreviewBodyCappedInEveryMode(t *testing.T) {
+	text := bytes.Repeat([]byte("line of text\n"), 100_000) // 1.2MB, 100k lines
+	bin := bytes.Repeat([]byte{0x00, 0x01, 0xfe, 0xff}, 256*1024)
+	for _, mode := range AllModes() {
+		for name, val := range map[string][]byte{"text": text, "binary": bin} {
+			_, body := FormatPreview(val, false, mode)
+			assertBodyCapped(t, mode.String()+"/"+name, body)
+			if !strings.Contains(body, "truncated") && !strings.Contains(body, "preview limited") {
+				t.Errorf("%s/%s: capped body should say so, tail=%q", mode, name, tail(body))
+			}
+		}
+	}
+
+	// Short values are untouched.
+	if _, body := FormatPreview([]byte("hello"), false, ModeString); body != "hello" {
+		t.Errorf("short body = %q", body)
+	}
+	// Cutting never splits a multi-byte rune.
+	capped, ok := capPreviewBody(strings.Repeat("é", maxPreviewBodyBytes))
+	if !ok || !utf8.ValidString(capped) {
+		t.Errorf("capPreviewBody: ok=%v valid=%v", ok, utf8.ValidString(capped))
+	}
+}
+
+func TestFormatForCopyIsNeverTruncated(t *testing.T) {
+	mid := jsonOfSize(200 * 1024)
+	got := FormatForCopy(mid, ModeAuto)
+	if !json.Valid([]byte(got)) || !strings.Contains(got, "\n  \"items\": [") {
+		t.Fatalf("FormatForCopy(JSON) should be the complete pretty-printed document (len=%d)", len(got))
+	}
+
+	text := []byte(strings.Repeat("a\tb\r\n", 50_000))
+	if got := FormatForCopy(text, ModeAuto); got != string(text) {
+		t.Fatalf("FormatForCopy(text) changed the text (len=%d, want %d)", len(got), len(text))
+	}
+	if got := FormatForCopy([]byte{0x00, 0xff}, ModeAuto); got != "00ff" {
+		t.Fatalf("FormatForCopy(binary) = %q", got)
+	}
 }

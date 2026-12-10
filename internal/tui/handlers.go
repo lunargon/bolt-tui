@@ -751,17 +751,8 @@ func (m *Model) yankSelectedValue() tea.Cmd {
 		return m.setToast("✓ Copied sub-bucket name to clipboard", false)
 	}
 
-	var payload string
-	if m.displayMode == decoder.ModeAuto {
-		if decoder.IsPrintableUTF8(entry.Value, true) || decoder.IsJSON(entry.Value) {
-			_, payload = decoder.FormatPreview(entry.Value, false, decoder.ModeAuto)
-		} else {
-			payload, _, _ = decoder.EncodeForExternalEdit(entry.Value, decoder.ModeAuto)
-		}
-	} else {
-		payload, _, _ = decoder.EncodeForExternalEdit(entry.Value, m.displayMode)
-	}
-
+	// FormatForCopy, unlike the capped preview body, never truncates the value.
+	payload := decoder.FormatForCopy(entry.Value, m.displayMode)
 	if err := clipboard.WriteAll(payload); err != nil {
 		return m.setToast("clipboard unavailable: "+err.Error(), true)
 	}
@@ -1148,6 +1139,7 @@ func (m *Model) handleBucketsLoaded(msg bucketsLoadedMsg) (tea.Model, tea.Cmd) {
 		m.bucketTop = 0
 		m.currentPath = nil
 		m.entries = nil
+		m.entrySummaries = nil
 		m.resetPagination()
 		m.table.SetRows(nil)
 		m.syncPreview()
@@ -1200,6 +1192,10 @@ func (m *Model) handleEntriesLoaded(msg entriesLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 
 	m.entries = msg.page.Entries
+	m.entrySummaries = make([]string, len(m.entries))
+	for i, e := range m.entries {
+		m.entrySummaries[i] = decoder.DetectSummary(e.Value, e.IsBucket)
+	}
 	m.currentStartKey = bytes.Clone(msg.startKey)
 	m.nextCursor = bytes.Clone(msg.page.NextCursor)
 	m.hasMore = msg.page.HasMore
