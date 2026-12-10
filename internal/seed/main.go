@@ -1,3 +1,5 @@
+// Command seed generates a sample my.db BoltDB file with nested buckets,
+// multiline JSON, empty values, and binary keys/values for manual TUI testing.
 package main
 
 import (

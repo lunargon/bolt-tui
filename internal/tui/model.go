@@ -1,4 +1,5 @@
-package app
+// Package tui implements the Bubble Tea terminal user interface for bolt-tui.
+package tui
 
 import (
 	"bytes"
@@ -12,8 +13,8 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/lunargon/bolt-tui/src/app/styles"
-	"github.com/lunargon/bolt-tui/src/bolt"
+	"github.com/lunargon/bolt-tui/internal/store"
+	"github.com/lunargon/bolt-tui/internal/tui/styles"
 )
 
 const defaultPageSize = 100
@@ -23,13 +24,14 @@ type Options struct {
 	ReadOnly bool
 }
 
+// Model holds the Bubble Tea application state for browsing and editing a BoltDB file.
 type Model struct {
-	db                   *bolt.DB
+	db                   *store.DB
 	state                state
 	rootBuckets          [][]byte
 	activeTab            int
-	currentPath          bolt.BucketPath
-	entries              []bolt.Entry
+	currentPath          store.BucketPath
+	entries              []store.Entry
 	pageSize             int
 	currentStartKey      []byte
 	nextCursor           []byte
@@ -50,13 +52,13 @@ type Model struct {
 	settingsSelection    int
 	editEncoding         DisplayMode
 	editAutoHex          bool
-	targetBucketPath     bolt.BucketPath
+	targetBucketPath     store.BucketPath
 	originalBucketName   []byte
 	editingCurrentBucket bool
 	originalKeyName      []byte
 	currentKey           []byte
 	deleteKey            []byte
-	deleteBucketPath     bolt.BucketPath
+	deleteBucketPath     store.BucketPath
 	pendingSelectBucket  []byte
 }
 
@@ -67,7 +69,7 @@ func New(dbPath string) (*Model, error) {
 
 // NewWithOptions opens a BoltDB database with the provided options.
 func NewWithOptions(dbPath string, opts Options) (*Model, error) {
-	db := &bolt.DB{
+	db := &store.DB{
 		Path:     dbPath,
 		ReadOnly: opts.ReadOnly,
 	}
@@ -123,6 +125,7 @@ func NewWithOptions(dbPath string, opts Options) (*Model, error) {
 	return m, nil
 }
 
+// Init loads the root buckets from the database on program startup.
 func (m *Model) Init() tea.Cmd {
 	return m.loadBuckets
 }
@@ -139,7 +142,7 @@ type bucketsLoadedMsg struct {
 	buckets [][]byte
 }
 
-func (m *Model) loadEntries(path bolt.BucketPath, startKey []byte) tea.Cmd {
+func (m *Model) loadEntries(path store.BucketPath, startKey []byte) tea.Cmd {
 	pathCopy := path.Clone()
 	cursorCopy := bytes.Clone(startKey)
 	limit := m.pageSize
@@ -157,12 +160,12 @@ func (m *Model) loadEntries(path bolt.BucketPath, startKey []byte) tea.Cmd {
 }
 
 type entriesLoadedMsg struct {
-	path     bolt.BucketPath
+	path     store.BucketPath
 	startKey []byte
-	page     *bolt.PageResult
+	page     *store.PageResult
 }
 
-func (m *Model) selectedEntry() (*bolt.Entry, bool) {
+func (m *Model) selectedEntry() (*store.Entry, bool) {
 	idx := m.table.Cursor()
 	if idx < 0 || idx >= len(m.entries) {
 		return nil, false
@@ -177,7 +180,7 @@ func (m *Model) resetPagination() {
 	m.pageHistory = nil
 }
 
-func (m *Model) buildTableRows(entries []bolt.Entry) []table.Row {
+func (m *Model) buildTableRows(entries []store.Entry) []table.Row {
 	rows := make([]table.Row, len(entries))
 	for i, e := range entries {
 		rows[i] = table.Row{
@@ -188,7 +191,7 @@ func (m *Model) buildTableRows(entries []bolt.Entry) []table.Row {
 	return rows
 }
 
-func pathsEqual(a, b bolt.BucketPath) bool {
+func pathsEqual(a, b store.BucketPath) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -200,6 +203,7 @@ func pathsEqual(a, b bolt.BucketPath) bool {
 	return true
 }
 
+// Update handles Bubble Tea messages and updates the TUI model state.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -259,6 +263,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// View renders the current TUI view.
 func (m *Model) View() string {
 	var s strings.Builder
 
@@ -276,6 +281,7 @@ func (m *Model) View() string {
 	return lipgloss.NewStyle().Margin(1, 2).Render(s.String())
 }
 
+// Close closes the underlying BoltDB database handle.
 func (m *Model) Close() {
 	if m.db != nil {
 		_ = m.db.Close()

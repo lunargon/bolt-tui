@@ -1,8 +1,8 @@
-package app
+package tui
 
 import "github.com/charmbracelet/bubbles/key"
 
-// KeyMap defines keybindings.
+// KeyMap defines the keyboard shortcuts used across the TUI.
 type KeyMap struct {
 	Up           key.Binding
 	Down         key.Binding
@@ -29,7 +29,7 @@ type KeyMap struct {
 	SaveValue    key.Binding
 }
 
-// DefaultKeyMap returns default keybindings.
+// DefaultKeyMap returns the default keyboard bindings for bolt-tui.
 func DefaultKeyMap() KeyMap {
 	return KeyMap{
 		Up: key.NewBinding(

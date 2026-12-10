@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"bytes"
@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/lunargon/bolt-tui/src/bolt"
+	"github.com/lunargon/bolt-tui/internal/store"
 	bbolt "go.etcd.io/bbolt"
 )
 
@@ -197,7 +197,7 @@ func TestModel_DrillDownPaginationAndEditing(t *testing.T) {
 	if m.state != stateBuckets {
 		t.Fatalf("expected return to stateBuckets, got %v (err=%v)", m.state, m.err)
 	}
-	got, err := m.db.GetValue(bolt.BucketPath{[]byte("users")}, []byte("k_bin"))
+	got, err := m.db.GetValue(store.BucketPath{[]byte("users")}, []byte("k_bin"))
 	if err != nil || !bytes.Equal(got, []byte{0xca, 0xfe, 0xba, 0xbe}) {
 		t.Fatalf("expected updated binary value cafebabe, got %x (err=%v)", got, err)
 	}
@@ -208,7 +208,7 @@ func TestModel_DrillDownPaginationAndEditing(t *testing.T) {
 	m.valueArea.SetValue("")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	drainCmd(t, m, cmd)
-	gotEmpty, err := m.db.GetValue(bolt.BucketPath{[]byte("users")}, []byte("k_text"))
+	gotEmpty, err := m.db.GetValue(store.BucketPath{[]byte("users")}, []byte("k_text"))
 	if err != nil || len(gotEmpty) != 0 {
 		t.Fatalf("expected empty value saved, got %q (err=%v)", gotEmpty, err)
 	}

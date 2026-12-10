@@ -1,11 +1,11 @@
-package app
+package tui
 
 import (
 	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/lunargon/bolt-tui/src/app/styles"
+	"github.com/lunargon/bolt-tui/internal/tui/styles"
 )
 
 func (m *Model) renderTitle() string {

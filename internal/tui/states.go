@@ -1,4 +1,4 @@
-package app
+package tui
 
 type state int
 
@@ -16,16 +16,21 @@ const (
 	stateSettings
 )
 
-// DisplayMode represents different ways to display data.
+// DisplayMode represents how keys and values are formatted and edited.
 type DisplayMode int
 
 const (
+	// DisplayString displays raw UTF-8 text when printable.
 	DisplayString DisplayMode = iota
+	// DisplayBase64 encodes bytes as standard Base64.
 	DisplayBase64
+	// DisplayBase58 encodes bytes as Base58.
 	DisplayBase58
+	// DisplayHex encodes bytes as hexadecimal.
 	DisplayHex
 )
 
+// String returns the human-readable name of the DisplayMode.
 func (d DisplayMode) String() string {
 	switch d {
 	case DisplayString:

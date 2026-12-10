@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"encoding/base64"
@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/lunargon/bolt-tui/src/bolt"
+	"github.com/lunargon/bolt-tui/internal/store"
 	"github.com/mr-tron/base58"
 )
 
@@ -56,7 +56,7 @@ func formatBucketSegment(seg []byte) string {
 	return formatKeyLabel(seg, false)
 }
 
-func formatBucketPath(path bolt.BucketPath) string {
+func formatBucketPath(path store.BucketPath) string {
 	if len(path) == 0 {
 		return "(root)"
 	}

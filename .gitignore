@@ -33,3 +33,6 @@ go.work.sum
 
 # db for test
 *.db
+
+# built binary
+/bolt-tui

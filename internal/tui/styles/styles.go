@@ -1,8 +1,9 @@
+// Package styles defines Lip Gloss styling primitives for the bolt-tui interface.
 package styles
 
 import "github.com/charmbracelet/lipgloss"
 
-// Styles defines UI styles
+// Styles defines UI styles used across the TUI views.
 type Styles struct {
 	Tab            lipgloss.Style
 	ActiveTab      lipgloss.Style
@@ -15,6 +16,7 @@ type Styles struct {
 	Title          lipgloss.Style
 }
 
+// TableStyle defines the outer border styling for the key-value table and value viewport.
 var TableStyle = lipgloss.NewStyle().
 	BorderStyle(lipgloss.NormalBorder()).
 	BorderForeground(lipgloss.Color("240")).
@@ -23,7 +25,7 @@ var TableStyle = lipgloss.NewStyle().
 	BorderRight(true).
 	BorderLeft(true)
 
-// DefaultStyles returns default styles
+// DefaultStyles returns the default style configuration for bolt-tui.
 func DefaultStyles() Styles {
 	tab := lipgloss.NewStyle().Padding(0, 2)
 	activeTab := tab.Copy().Bold(true).Foreground(lipgloss.Color("#1E88E5"))

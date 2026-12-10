@@ -1,4 +1,4 @@
-package app
+package tui
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/lunargon/bolt-tui/src/bolt"
+	"github.com/lunargon/bolt-tui/internal/store"
 )
 
 func (m *Model) isTypingState() bool {
@@ -185,7 +185,7 @@ func (m *Model) handleBucketsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.rootBuckets) > 0 {
 			m.err = nil
 			m.activeTab = max(0, m.activeTab-1)
-			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.currentPath = store.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
 			m.resetPagination()
 			m.table.GotoTop()
 			return m, m.loadEntries(m.currentPath, nil)
@@ -195,7 +195,7 @@ func (m *Model) handleBucketsState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.rootBuckets) > 0 {
 			m.err = nil
 			m.activeTab = min(len(m.rootBuckets)-1, m.activeTab+1)
-			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.currentPath = store.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
 			m.resetPagination()
 			m.table.GotoTop()
 			return m, m.loadEntries(m.currentPath, nil)
@@ -541,7 +541,7 @@ func (m *Model) handleBucketsLoaded(msg bucketsLoadedMsg) (tea.Model, tea.Cmd) {
 		for i, bucket := range m.rootBuckets {
 			if bytes.Equal(bucket, m.pendingSelectBucket) {
 				m.activeTab = i
-				m.currentPath = bolt.BucketPath{bytes.Clone(bucket)}
+				m.currentPath = store.BucketPath{bytes.Clone(bucket)}
 				break
 			}
 		}
@@ -559,7 +559,7 @@ func (m *Model) handleBucketsLoaded(msg bucketsLoadedMsg) (tea.Model, tea.Cmd) {
 		}
 		if !found {
 			m.activeTab = min(m.activeTab, len(m.rootBuckets)-1)
-			m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+			m.currentPath = store.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
 			m.resetPagination()
 		}
 	} else {
@@ -569,7 +569,7 @@ func (m *Model) handleBucketsLoaded(msg bucketsLoadedMsg) (tea.Model, tea.Cmd) {
 		if m.activeTab < 0 {
 			m.activeTab = 0
 		}
-		m.currentPath = bolt.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
+		m.currentPath = store.BucketPath{bytes.Clone(m.rootBuckets[m.activeTab])}
 		m.resetPagination()
 	}
 
