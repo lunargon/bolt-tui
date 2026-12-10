@@ -102,6 +102,40 @@ func TestEncodeAndDecodeRoundTrip(t *testing.T) {
 		t.Fatalf("DecodeFromEdit(Hex) = %x, err=%v", decoded, err)
 	}
 
+	// Tabs and carriage returns would be rewritten by the Bubbles text widgets
+	// (tab → spaces, CR → LF), so String/Auto editing falls back to Hex for
+	// values, keys and bucket names alike.
+	for _, raw := range [][]byte{
+		[]byte("a\tb"),
+		[]byte("line1\r\nline2"),
+		[]byte("line1\rline2"),
+		[]byte("x\n\ty"),
+	} {
+		for _, preferred := range []Mode{ModeAuto, ModeString} {
+			for _, allowNewlines := range []bool{true, false} {
+				txt, mode, autoHex := EncodeForEdit(raw, preferred, allowNewlines)
+				if mode != ModeHex || !autoHex {
+					t.Fatalf("EncodeForEdit(%q, %v, nl=%v) = %v autoHex=%v, want Hex auto", raw, preferred, allowNewlines, mode, autoHex)
+				}
+				back, err := DecodeFromEdit(txt, mode)
+				if err != nil || !bytes.Equal(back, raw) {
+					t.Fatalf("round-trip(%q) = %q, err=%v", raw, back, err)
+				}
+			}
+		}
+
+		// The external editor and clipboard keep tabs/CRs, so they stay text.
+		txt, mode, autoHex := EncodeForExternalEdit(raw, ModeAuto)
+		if mode != ModeString || autoHex || txt != string(raw) {
+			t.Fatalf("EncodeForExternalEdit(%q) = %q, %v, %v", raw, txt, mode, autoHex)
+		}
+	}
+
+	// Newlines alone are still edited as text (in the textarea).
+	if txt, mode, autoHex := EncodeForEdit([]byte("a\nb\n"), ModeAuto, true); mode != ModeString || autoHex || txt != "a\nb\n" {
+		t.Fatalf("EncodeForEdit(newlines) = %q, %v, %v", txt, mode, autoHex)
+	}
+
 	// Base64 roundtrip.
 	b64, mode, autoHex := EncodeForEdit(bin, ModeBase64, true)
 	if mode != ModeBase64 || autoHex {

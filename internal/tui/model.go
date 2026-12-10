@@ -69,6 +69,14 @@ type Model struct {
 	editEncoding  decoder.Mode
 	editAutoHex   bool
 
+	// editOriginalRaw holds the value's bytes as read from the database when the
+	// inline editor opened, and editInitialText what the widget showed at that
+	// moment (after any Bubbles sanitizing). Together they let Enter skip the
+	// write when nothing was actually changed.
+	editOriginalRaw []byte
+	editInitialText string
+	editHint        string
+
 	targetBucketPath     store.BucketPath
 	originalBucketName   []byte
 	editingCurrentBucket bool
@@ -217,6 +225,11 @@ type editorFinishedMsg struct {
 	key      []byte
 	encoding decoder.Mode
 	err      error
+
+	// originalText is what was written to the temp file and originalRaw the
+	// value's bytes at that time, used to detect a save without changes.
+	originalText string
+	originalRaw  []byte
 }
 
 func (m *Model) setToast(msg string, isErr bool) tea.Cmd {

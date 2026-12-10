@@ -496,27 +496,86 @@ func (m *Model) openValueEditor(entry *store.Entry) (tea.Model, tea.Cmd) {
 	text, usedMode, autoHex := decoder.EncodeForEdit(value, m.displayMode, true)
 	m.err = nil
 	m.currentKey = bytes.Clone(entry.Key)
-	m.editEncoding = usedMode
-	m.editAutoHex = autoHex
+	m.editOriginalRaw = bytes.Clone(value)
+	m.editHint = ""
 	m.state = stateEditValue
 
-	if strings.Contains(text, "\n") || strings.Contains(text, "\r") {
-		normalized := strings.ReplaceAll(text, "\r\n", "\n")
-		normalized = strings.ReplaceAll(normalized, "\r", "\n")
-		m.editMultiline = true
-		m.valueArea.SetValue(normalized)
-		m.valueArea.Focus()
-		m.textInput.Blur()
-		return m, textarea.Blink
+	m.loadEditWidget(text)
+	if decoded, err := decoder.DecodeFromEdit(m.editInitialText, usedMode); err != nil || !bytes.Equal(decoded, value) {
+		// The Bubbles widgets sanitize what they are given (tabs, CRs, U+FFFD,
+		// line limits, ...). If the text shown would not decode back to the
+		// stored bytes, edit the value as hex instead of silently changing it.
+		text, usedMode, _ = decoder.EncodeForEdit(value, decoder.ModeHex, true)
+		autoHex = true
+		m.loadEditWidget(text)
+	}
+	m.editEncoding = usedMode
+	m.editAutoHex = autoHex
+
+	if autoHex && decoder.IsPrintableUTF8(value, true) {
+		if decoder.HasTabOrCR(value) {
+			m.editHint = "value contains tab/CR — esc, then E to edit as text in $EDITOR"
+		} else {
+			m.editHint = "value can't be edited as text inline — esc, then E to edit in $EDITOR"
+		}
 	}
 
+	if m.editMultiline {
+		return m, textarea.Blink
+	}
+	return m, textinput.Blink
+}
+
+// loadEditWidget puts text into the textarea (multi-line) or textinput and
+// records what the widget actually holds as the edit's initial text.
+func (m *Model) loadEditWidget(text string) {
+	if strings.Contains(text, "\n") {
+		m.editMultiline = true
+		m.valueArea.SetValue(text)
+		m.valueArea.Focus()
+		m.textInput.Blur()
+	} else {
+		m.editMultiline = false
+		m.textInput.Placeholder = "Value..."
+		m.textInput.SetValue(text)
+		m.textInput.CursorEnd()
+		m.textInput.Focus()
+		m.valueArea.Blur()
+	}
+	m.editInitialText = m.currentEditText()
+}
+
+func (m *Model) currentEditText() string {
+	if m.editMultiline {
+		return m.valueArea.Value()
+	}
+	return m.textInput.Value()
+}
+
+func (m *Model) closeValueEditor() {
+	m.textInput.Blur()
+	m.valueArea.Blur()
 	m.editMultiline = false
-	m.textInput.Placeholder = "Value..."
+	m.editOriginalRaw = nil
+	m.editInitialText = ""
+	m.editHint = ""
+	m.state = stateBrowse
+}
+
+// setNameInput loads a key or bucket name into the single-line input, falling
+// back to hex when the textinput would not round-trip it byte for byte.
+func (m *Model) setNameInput(name []byte) {
+	text, usedMode, autoHex := decoder.EncodeForEdit(name, m.displayMode, false)
 	m.textInput.SetValue(text)
+	if decoded, err := decoder.DecodeFromEdit(m.textInput.Value(), usedMode); err != nil || !bytes.Equal(decoded, name) {
+		text, usedMode, _ = decoder.EncodeForEdit(name, decoder.ModeHex, false)
+		autoHex = true
+		m.textInput.SetValue(text)
+	}
+	m.editEncoding = usedMode
+	m.editAutoHex = autoHex
 	m.textInput.CursorEnd()
 	m.textInput.Focus()
-	m.valueArea.Blur()
-	return m, textinput.Blink
 }
 
 func (m *Model) openRenameBucketModal(parent store.BucketPath, oldName []byte, editingCurrent bool) {
@@ -524,13 +583,8 @@ func (m *Model) openRenameBucketModal(parent store.BucketPath, oldName []byte, e
 	m.targetBucketPath = parent
 	m.originalBucketName = bytes.Clone(oldName)
 	m.editingCurrentBucket = editingCurrent
-	text, usedMode, autoHex := decoder.EncodeForEdit(oldName, m.displayMode, false)
-	m.editEncoding = usedMode
-	m.editAutoHex = autoHex
 	m.textInput.Placeholder = "New bucket name..."
-	m.textInput.SetValue(text)
-	m.textInput.CursorEnd()
-	m.textInput.Focus()
+	m.setNameInput(oldName)
 	m.state = stateRenameBucket
 }
 
@@ -538,24 +592,44 @@ func (m *Model) openRenameKeyModal(oldKey []byte) {
 	m.err = nil
 	m.originalKeyName = bytes.Clone(oldKey)
 	m.currentKey = bytes.Clone(oldKey)
-	text, usedMode, autoHex := decoder.EncodeForEdit(oldKey, m.displayMode, false)
-	m.editEncoding = usedMode
-	m.editAutoHex = autoHex
 	m.textInput.Placeholder = "New key name..."
-	m.textInput.SetValue(text)
-	m.textInput.CursorEnd()
-	m.textInput.Focus()
+	m.setNameInput(oldKey)
 	m.state = stateRenameKey
 }
 
 func (m *Model) launchExternalEditor(entry *store.Entry) tea.Cmd {
-	value, err := m.db.GetValue(m.currentPath, entry.Key)
+	msg, err := m.prepareExternalEdit(entry)
 	if err != nil {
 		m.err = err
 		return m.setToast(err.Error(), true)
 	}
 
-	text, usedMode, _ := decoder.EncodeForEdit(value, m.displayMode, true)
+	editorCmd := os.Getenv("EDITOR")
+	if editorCmd == "" {
+		editorCmd = os.Getenv("VISUAL")
+	}
+	if editorCmd == "" {
+		editorCmd = "vi"
+	}
+	parts := strings.Fields(editorCmd)
+	args := append(parts[1:], msg.tmpPath)
+	c := exec.Command(parts[0], args...)
+
+	return tea.ExecProcess(c, func(err error) tea.Msg {
+		msg.err = err
+		return msg
+	})
+}
+
+// prepareExternalEdit writes the selected value to a temp file and returns the
+// message to deliver once the editor exits (without the editor's error).
+func (m *Model) prepareExternalEdit(entry *store.Entry) (editorFinishedMsg, error) {
+	value, err := m.db.GetValue(m.currentPath, entry.Key)
+	if err != nil {
+		return editorFinishedMsg{}, err
+	}
+
+	text, usedMode, _ := decoder.EncodeForExternalEdit(value, m.displayMode)
 	ext := ".txt"
 	switch {
 	case usedMode == decoder.ModeHex:
@@ -566,38 +640,27 @@ func (m *Model) launchExternalEditor(entry *store.Entry) tea.Cmd {
 
 	tmpFile, err := os.CreateTemp("", "bolt-tui-*"+ext)
 	if err != nil {
-		return m.setToast("failed to create temp file: "+err.Error(), true)
+		return editorFinishedMsg{}, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 	if _, err := tmpFile.WriteString(text); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		return m.setToast("failed to write temp file: "+err.Error(), true)
+		return editorFinishedMsg{}, fmt.Errorf("failed to write temp file: %w", err)
 	}
-	_ = tmpFile.Close()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return editorFinishedMsg{}, fmt.Errorf("failed to write temp file: %w", err)
+	}
 
-	editorCmd := os.Getenv("EDITOR")
-	if editorCmd == "" {
-		editorCmd = os.Getenv("VISUAL")
-	}
-	if editorCmd == "" {
-		editorCmd = "vi"
-	}
-	parts := strings.Fields(editorCmd)
-	args := append(parts[1:], tmpPath)
-	c := exec.Command(parts[0], args...)
-
-	pathCopy := m.currentPath.Clone()
-	keyCopy := bytes.Clone(entry.Key)
-	return tea.ExecProcess(c, func(err error) tea.Msg {
-		return editorFinishedMsg{
-			tmpPath:  tmpPath,
-			path:     pathCopy,
-			key:      keyCopy,
-			encoding: usedMode,
-			err:      err,
-		}
-	})
+	return editorFinishedMsg{
+		tmpPath:      tmpPath,
+		path:         m.currentPath.Clone(),
+		key:          bytes.Clone(entry.Key),
+		encoding:     usedMode,
+		originalText: text,
+		originalRaw:  bytes.Clone(value),
+	}, nil
 }
 
 func (m *Model) handleEditorFinished(msg editorFinishedMsg) (tea.Model, tea.Cmd) {
@@ -614,10 +677,23 @@ func (m *Model) handleEditorFinished(msg editorFinishedMsg) (tea.Model, tea.Cmd)
 		return m, m.setToast("failed reading edited file: "+err.Error(), true)
 	}
 
-	decoded, err := decoder.DecodeFromEdit(string(data), msg.encoding)
+	text := string(data)
+	if text == msg.originalText {
+		m.err = nil
+		return m, m.setToast("No changes", false)
+	}
+	if msg.encoding == decoder.ModeString && !strings.HasSuffix(msg.originalText, "\n") {
+		text = trimEditorFinalNewline(text)
+	}
+
+	decoded, err := decoder.DecodeFromEdit(text, msg.encoding)
 	if err != nil {
 		m.err = err
 		return m, m.setToast(err.Error(), true)
+	}
+	if bytes.Equal(decoded, msg.originalRaw) {
+		m.err = nil
+		return m, m.setToast("No changes", false)
 	}
 
 	if err := m.db.PutValue(msg.path, msg.key, decoded); err != nil {
@@ -630,6 +706,25 @@ func (m *Model) handleEditorFinished(msg editorFinishedMsg) (tea.Model, tea.Cmd)
 		m.loadEntries(m.currentPath, m.currentStartKey),
 		m.setToast("✓ Updated from editor", false),
 	)
+}
+
+// trimEditorFinalNewline removes the single end-of-line that editors such as
+// vim (fixeol) append on every save. Text ending in more than one newline is
+// left alone, since the extra blank line was typed on purpose.
+func trimEditorFinalNewline(s string) string {
+	var trimmed string
+	switch {
+	case strings.HasSuffix(s, "\r\n"):
+		trimmed = s[:len(s)-2]
+	case strings.HasSuffix(s, "\n"):
+		trimmed = s[:len(s)-1]
+	default:
+		return s
+	}
+	if strings.HasSuffix(trimmed, "\n") || strings.HasSuffix(trimmed, "\r") {
+		return s
+	}
+	return trimmed
 }
 
 func (m *Model) yankSelectedValue() tea.Cmd {
@@ -661,10 +756,10 @@ func (m *Model) yankSelectedValue() tea.Cmd {
 		if decoder.IsPrintableUTF8(entry.Value, true) || decoder.IsJSON(entry.Value) {
 			_, payload = decoder.FormatPreview(entry.Value, false, decoder.ModeAuto)
 		} else {
-			payload, _, _ = decoder.EncodeForEdit(entry.Value, decoder.ModeAuto, true)
+			payload, _, _ = decoder.EncodeForExternalEdit(entry.Value, decoder.ModeAuto)
 		}
 	} else {
-		payload, _, _ = decoder.EncodeForEdit(entry.Value, m.displayMode, true)
+		payload, _, _ = decoder.EncodeForExternalEdit(entry.Value, m.displayMode)
 	}
 
 	if err := clipboard.WriteAll(payload); err != nil {
@@ -842,24 +937,28 @@ func (m *Model) handleEditValueState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key.Matches(msg, m.keyMap.Enter) {
-		rawText := m.textInput.Value()
-		if m.editMultiline {
-			rawText = m.valueArea.Value()
+		rawText := m.currentEditText()
+		if rawText == m.editInitialText {
+			m.err = nil
+			m.closeValueEditor()
+			return m, m.setToast("No changes", false)
 		}
 		decoded, err := decoder.DecodeFromEdit(rawText, m.editEncoding)
 		if err != nil {
 			m.err = err
 			return m, nil
 		}
+		if bytes.Equal(decoded, m.editOriginalRaw) {
+			m.err = nil
+			m.closeValueEditor()
+			return m, m.setToast("No changes", false)
+		}
 		if err := m.db.PutValue(m.currentPath, m.currentKey, decoded); err != nil {
 			m.err = err
 			return m, nil
 		}
 		m.err = nil
-		m.textInput.Blur()
-		m.valueArea.Blur()
-		m.editMultiline = false
-		m.state = stateBrowse
+		m.closeValueEditor()
 		return m, tea.Batch(
 			m.loadEntries(m.currentPath, m.currentStartKey),
 			m.setToast("✓ Value saved", false),

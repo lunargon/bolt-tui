@@ -578,17 +578,40 @@ func wrapColumns(s string, width int) string {
 	return sb.String()
 }
 
-// EncodeForEdit converts raw bytes into an editable string under the preferred Mode.
-// When preferred is ModeAuto or ModeString and raw contains non-UTF8 bytes, it
-// automatically falls back to ModeHex with autoHex=true so binary data is never corrupted.
+// EncodeForEdit converts raw bytes into an editable string under the preferred Mode
+// for the in-TUI text widgets.
+//
+// When preferred is ModeAuto or ModeString it automatically falls back to ModeHex
+// with autoHex=true if raw is not printable UTF-8, or if it contains tabs or
+// carriage returns: the Bubbles textinput/textarea widgets rewrite those
+// characters (tab → spaces, CR → LF), so editing them as text would silently
+// change the stored bytes.
 func EncodeForEdit(raw []byte, preferred Mode, allowNewlines bool) (text string, editMode Mode, autoHex bool) {
+	return encodeForEdit(raw, preferred, allowNewlines, false)
+}
+
+// EncodeForExternalEdit is like EncodeForEdit for values (newlines allowed), but keeps
+// tabs and carriage returns as text. Use it for destinations that preserve every
+// character, such as a file opened in $EDITOR or the clipboard.
+func EncodeForExternalEdit(raw []byte, preferred Mode) (text string, editMode Mode, autoHex bool) {
+	return encodeForEdit(raw, preferred, true, true)
+}
+
+// HasTabOrCR reports whether b contains a tab or a carriage return.
+func HasTabOrCR(b []byte) bool {
+	return bytes.ContainsAny(b, "\t\r")
+}
+
+func encodeForEdit(raw []byte, preferred Mode, allowNewlines, keepTabsAndCR bool) (string, Mode, bool) {
 	effective := preferred
 	if effective == ModeAuto {
 		effective = ModeString
 	}
 
-	if effective == ModeString && !IsPrintableUTF8(raw, allowNewlines) {
-		return hex.EncodeToString(raw), ModeHex, true
+	if effective == ModeString {
+		if !IsPrintableUTF8(raw, allowNewlines) || (!keepTabsAndCR && HasTabOrCR(raw)) {
+			return hex.EncodeToString(raw), ModeHex, true
+		}
 	}
 
 	switch effective {
