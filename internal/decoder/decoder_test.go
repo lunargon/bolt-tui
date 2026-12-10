@@ -391,3 +391,19 @@ func TestFormatForCopyIsNeverTruncated(t *testing.T) {
 		t.Fatalf("FormatForCopy(binary) = %q", got)
 	}
 }
+
+func TestBase58PreviewBounded(t *testing.T) {
+	big := bytes.Repeat([]byte{0x01, 0xfe}, 32*1024) // 64KB
+	hdr, body := FormatPreview(big, false, ModeBase58)
+	if hdr != "Base58 (64.0KB)" || !strings.Contains(body, "Base58 of the first 2.0KB only") {
+		t.Fatalf("hdr=%q tail=%q", hdr, tail(body))
+	}
+
+	// Values within the bound are encoded completely.
+	small := bytes.Repeat([]byte{0x00, 0x7f, 0xff}, 100)
+	_, body = FormatPreview(small, false, ModeBase58)
+	decoded, err := DecodeFromEdit(body, ModeBase58)
+	if err != nil || !bytes.Equal(decoded, small) {
+		t.Fatalf("small Base58 preview does not decode back (err=%v)", err)
+	}
+}

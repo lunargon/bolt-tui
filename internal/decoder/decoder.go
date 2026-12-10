@@ -34,6 +34,9 @@ const (
 	// body in every mode.
 	maxPreviewBodyBytes = 64 * 1024
 	maxPreviewBodyLines = 2000
+	// maxBase58PreviewBytes bounds the Base58 preview input: Base58 encoding
+	// is quadratic (64KB took ~5s, freezing the UI on a cursor move).
+	maxBase58PreviewBytes = 2 * 1024
 )
 
 // Mode controls how values (and encoded keys/values) are displayed and edited.
@@ -375,8 +378,12 @@ func formatPreview(val []byte, isBucket bool, mode Mode) (header, body, note str
 		return "Base64 (" + rawSize + ")", wrapColumns(encoded, 76), note
 
 	case ModeBase58:
-		encoded := base58.Encode(sample)
-		return "Base58 (" + rawSize + ")", wrapColumns(encoded, 76), note
+		if len(val) > maxBase58PreviewBytes {
+			encoded := base58.Encode(val[:maxBase58PreviewBytes])
+			return "Base58 (" + rawSize + ")", wrapColumns(encoded, 76),
+				fmt.Sprintf("... truncated (value is %s; showing Base58 of the first %s only)", rawSize, FormatByteSize(maxBase58PreviewBytes))
+		}
+		return "Base58 (" + rawSize + ")", wrapColumns(base58.Encode(val), 76), ""
 	}
 
 	// ModeAuto
