@@ -1,0 +1,136 @@
+package decoder
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"strings"
+	"testing"
+)
+
+func TestDetectSummaryAndFormatPreview(t *testing.T) {
+	// Sub-bucket and empty.
+	if got := DetectSummary(nil, true); got != "sub-bucket" {
+		t.Fatalf("DetectSummary(bucket) = %q, want sub-bucket", got)
+	}
+	if got := DetectSummary([]byte{}, false); got != "empty • 0B" {
+		t.Fatalf("DetectSummary(empty) = %q, want empty • 0B", got)
+	}
+
+	// JSON pretty-printing.
+	rawJSON := []byte(`{"name":"Alice","active":true}`)
+	if got := DetectSummary(rawJSON, false); !strings.HasPrefix(got, "JSON •") {
+		t.Fatalf("DetectSummary(JSON) = %q", got)
+	}
+	hdr, body := FormatPreview(rawJSON, false, ModeAuto)
+	if !strings.HasPrefix(hdr, "JSON") || !strings.Contains(body, "\n  \"name\": \"Alice\"") {
+		t.Fatalf("FormatPreview(JSON) hdr=%q body=%q", hdr, body)
+	}
+
+	// Gzip + JSON decompression.
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	_, _ = zw.Write(rawJSON)
+	_ = zw.Close()
+	if got := DetectSummary(gzBuf.Bytes(), false); !strings.HasPrefix(got, "Gzip+JSON •") {
+		t.Fatalf("DetectSummary(Gzip+JSON) = %q", got)
+	}
+	hdr, body = FormatPreview(gzBuf.Bytes(), false, ModeAuto)
+	if !strings.HasPrefix(hdr, "Gzip → JSON") || !strings.Contains(body, "\"active\": true") {
+		t.Fatalf("FormatPreview(Gzip+JSON) hdr=%q body=%q", hdr, body)
+	}
+
+	// 8-byte Big-Endian timestamp.
+	var tsBuf [8]byte
+	binary.BigEndian.PutUint64(tsBuf[:], 1700000000) // 2023-11-14T22:13:20Z
+	if got := DetectSummary(tsBuf[:], false); got != "uint64 • 8B" {
+		t.Fatalf("DetectSummary(8B) = %q", got)
+	}
+	hdr, body = FormatPreview(tsBuf[:], false, ModeAuto)
+	if !strings.HasPrefix(hdr, "8-Byte Numeric") || !strings.Contains(body, "2023-11-14T22:13:20Z") {
+		t.Fatalf("FormatPreview(8B) hdr=%q body=%q", hdr, body)
+	}
+
+	// Schema-less Protobuf wire format: field #1 varint 42 (0x08 0x2a), field #2 string "bolt" (0x12 0x04 b o l t).
+	protoBytes := []byte{0x08, 0x2a, 0x12, 0x04, 'b', 'o', 'l', 't'}
+	if got := DetectSummary(protoBytes, false); !strings.HasPrefix(got, "Proto •") {
+		t.Fatalf("DetectSummary(Proto) = %q", got)
+	}
+	hdr, body = FormatPreview(protoBytes, false, ModeAuto)
+	if !strings.HasPrefix(hdr, "Protobuf Wire") || !strings.Contains(body, `#1 (varint): 42`) || !strings.Contains(body, `#2 (string, 4B): "bolt"`) {
+		t.Fatalf("FormatPreview(Proto) hdr=%q body=%q", hdr, body)
+	}
+
+	// Canonical hexdump fallback.
+	bin := []byte{0xff, 0xfe, 0x00, 0x41, 0x42}
+	if got := DetectSummary(bin, false); got != "Binary • 5B" {
+		t.Fatalf("DetectSummary(Binary) = %q", got)
+	}
+	hdr, body = FormatPreview(bin, false, ModeHex)
+	if !strings.HasPrefix(hdr, "Hexdump") || !strings.Contains(body, "00000000  ff fe 00 41 42") || !strings.Contains(body, "|...AB|") {
+		t.Fatalf("FormatPreview(Hex) hdr=%q body=%q", hdr, body)
+	}
+}
+
+func TestEncodeAndDecodeRoundTrip(t *testing.T) {
+	if !IsPrintableUTF8([]byte("hello-world_123"), false) {
+		t.Error("expected ASCII string to be printable")
+	}
+	if !IsPrintableUTF8([]byte("line1\nline2\tcol"), true) {
+		t.Error("expected multiline string to be printable when allowNewlines=true")
+	}
+	if IsPrintableUTF8([]byte("line1\nline2"), false) {
+		t.Error("expected newline to be rejected when allowNewlines=false")
+	}
+	if IsPrintableUTF8([]byte{0xff, 0xfe, 0x00}, true) {
+		t.Error("expected invalid UTF-8 bytes to be non-printable")
+	}
+
+	// ModeAuto behaves like ModeString for printable UTF-8, and auto-fallbacks to ModeHex for binary.
+	txt, mode, autoHex := EncodeForEdit([]byte("Okao"), ModeAuto, true)
+	if mode != ModeString || autoHex || txt != "Okao" {
+		t.Fatalf("EncodeForEdit(ModeAuto, printable) = %q, %v, %v", txt, mode, autoHex)
+	}
+
+	bin := []byte{0x00, 0xff, 0x1b, 0x41}
+	hexText, mode, autoHex := EncodeForEdit(bin, ModeAuto, true)
+	if mode != ModeHex || !autoHex || hexText != "00ff1b41" {
+		t.Fatalf("EncodeForEdit(ModeAuto, binary) = %q, %v, %v", hexText, mode, autoHex)
+	}
+	decoded, err := DecodeFromEdit("0x"+hexText, mode)
+	if err != nil || !bytes.Equal(decoded, bin) {
+		t.Fatalf("DecodeFromEdit(Hex) = %x, err=%v", decoded, err)
+	}
+
+	// Base64 roundtrip.
+	b64, mode, autoHex := EncodeForEdit(bin, ModeBase64, true)
+	if mode != ModeBase64 || autoHex {
+		t.Fatalf("EncodeForEdit(Base64) = %v, %v", mode, autoHex)
+	}
+	decodedB64, err := DecodeFromEdit(b64, mode)
+	if err != nil || !bytes.Equal(decodedB64, bin) {
+		t.Fatalf("DecodeFromEdit(Base64) = %x, err=%v", decodedB64, err)
+	}
+
+	// Base58 roundtrip + empty.
+	b58, mode, _ := EncodeForEdit(bin, ModeBase58, true)
+	decodedB58, err := DecodeFromEdit(b58, mode)
+	if err != nil || !bytes.Equal(decodedB58, bin) {
+		t.Fatalf("DecodeFromEdit(Base58) = %x, err=%v", decodedB58, err)
+	}
+	emptyB58, err := DecodeFromEdit("", ModeBase58)
+	if err != nil || len(emptyB58) != 0 {
+		t.Fatalf("DecodeFromEdit(empty Base58) = %v, err=%v", emptyB58, err)
+	}
+}
+
+func TestModeNextCycle(t *testing.T) {
+	m := ModeAuto
+	want := []Mode{ModeString, ModeHex, ModeBase64, ModeBase58, ModeAuto}
+	for _, w := range want {
+		m = m.Next()
+		if m != w {
+			t.Fatalf("Mode.Next() = %v, want %v", m, w)
+		}
+	}
+}
