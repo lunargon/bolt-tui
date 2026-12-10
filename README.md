@@ -21,43 +21,48 @@ A Terminal User Interface (TUI) for viewing and managing BoltDB files. Built wit
 
 ### Prerequisites
 
-- Go 1.24.1 or higher
+- Go 1.25 or higher
+
+### Install with Go
+
+```bash
+go install github.com/lunargon/bolt-tui@latest
+```
 
 ### Build From Source
 
 ```bash
 git clone https://github.com/lunargon/bolt-tui.git
 cd bolt-tui
-go build -o bolt-tui cli/main.go
+go build -o bolt-tui .
 ```
 
 ## Usage
 
 ### Basic Usage
 
-Run the application to open the file picker:
+Run the application to open the file picker in the current directory:
 
 ```bash
 ./bolt-tui
 ```
 
+In the file picker, you can select any BoltDB/bbolt file (regardless of extension, e.g. `.db`, `.bbolt`, or extensionless `db` files) and press `.` to toggle hidden files.
+
 ### CLI Options
 
-Open a specific BoltDB file directly:
+Open a specific BoltDB file or start the picker in a directory directly via positional argument:
+
+```bash
+./bolt-tui /path/to/your/database.db
+./bolt-tui /path/to/directory
+```
+
+Or using flags:
 
 ```bash
 ./bolt-tui -f /path/to/your/database.db
-```
-
-Start file picker in a specific directory:
-
-```bash
 ./bolt-tui -d /path/to/directory
-```
-
-Use current directory:
-
-```bash
 ./bolt-tui -d .
 ```
 
@@ -151,7 +156,7 @@ This separation of concerns makes the codebase maintainable and easy to extend.
 
 ## Dependencies
 
-- **[BoltDB](https://github.com/boltdb/bolt)** - Embedded key/value database
+- **[bbolt](https://github.com/etcd-io/bbolt)** (`go.etcd.io/bbolt`) - Embedded key/value database
 - **[Bubbletea](https://github.com/charmbracelet/bubbletea)** - TUI framework
 - **[Bubbles](https://github.com/charmbracelet/bubbles)** - TUI components
 - **[Lipgloss](https://github.com/charmbracelet/lipgloss)** - Style definitions
@@ -164,37 +169,37 @@ This separation of concerns makes the codebase maintainable and easy to extend.
 
 Build the main CLI application:
 ```bash
-go build -o bolt-tui cli/main.go
+go build -o bolt-tui .
 ```
 
 ### Running Tests
 
-Seed .db file for testing:
+Run unit tests:
+```bash
+go test ./...
+```
+
+Seed `my.db` for manual testing:
 ```bash
 go run seed/seed.go
 ```
 
 Run the main CLI application:
 ```bash
-go run cli/main.go
-```
-
-Or run the test entry point (for testing purposes):
-```bash
-go run main.go
+go run .
 ```
 
 ### Building for Different Platforms
 
 ```bash
 # Linux
-GOOS=linux GOARCH=amd64 go build -o bolt-tui-linux cli/main.go
+GOOS=linux GOARCH=amd64 go build -o bolt-tui-linux .
 
 # macOS
-GOOS=darwin GOARCH=amd64 go build -o bolt-tui-macos cli/main.go
+GOOS=darwin GOARCH=amd64 go build -o bolt-tui-macos .
 
 # Windows
-GOOS=windows GOARCH=amd64 go build -o bolt-tui-windows.exe cli/main.go
+GOOS=windows GOARCH=amd64 go build -o bolt-tui-windows.exe .
 ```
 
 ## Recent Improvements

@@ -1,11 +1,63 @@
 package bolt
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"time"
 
-	"github.com/boltdb/bolt"
+	bolt "go.etcd.io/bbolt"
+	bbolterrors "go.etcd.io/bbolt/errors"
 )
+
+const boltMagic uint32 = 0xED0CDAED
+
+var candidatePageSizes = []int64{4096, 8192, 16384, 32768, 65536}
+
+// ValidateFile verifies that path points to an existing, non-empty BoltDB/bbolt file
+// by checking its metadata magic header before opening it.
+func ValidateFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory, not a BoltDB file", path)
+	}
+	if info.Size() < 32 {
+		return fmt.Errorf("file %s is too small or empty (%d bytes) to be a valid BoltDB file", filepath.Base(path), info.Size())
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if hasMagicAt(f, 16) {
+		return nil
+	}
+
+	for _, pageSize := range candidatePageSizes {
+		if info.Size() >= pageSize+20 && hasMagicAt(f, pageSize+16) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%s is not a valid BoltDB/bbolt database (invalid magic header)", filepath.Base(path))
+}
+
+func hasMagicAt(r io.ReaderAt, offset int64) bool {
+	var buf [4]byte
+	n, err := r.ReadAt(buf[:], offset)
+	if err != nil || n < 4 {
+		return false
+	}
+	return binary.LittleEndian.Uint32(buf[:]) == boltMagic || binary.BigEndian.Uint32(buf[:]) == boltMagic
+}
 
 // DB represents a BoltDB database wrapper
 type DB struct {
@@ -17,7 +69,19 @@ type DB struct {
 func (b *DB) Open() error {
 	db, err := bolt.Open(b.Path, 0600, &bolt.Options{Timeout: 1 * time.Second})
 	if err != nil {
-		return fmt.Errorf("could not open db: %v", err)
+		name := filepath.Base(b.Path)
+		switch {
+		case errors.Is(err, bbolterrors.ErrTimeout):
+			return fmt.Errorf("database %s is locked by another process: %w", name, err)
+		case errors.Is(err, bbolterrors.ErrInvalid):
+			return fmt.Errorf("file %s is not a valid bbolt database: %w", name, err)
+		case errors.Is(err, bbolterrors.ErrChecksum):
+			return fmt.Errorf("database %s failed meta page checksum validation: %w", name, err)
+		case errors.Is(err, bbolterrors.ErrVersionMismatch):
+			return fmt.Errorf("database %s version mismatch: %w", name, err)
+		default:
+			return fmt.Errorf("could not open db: %w", err)
+		}
 	}
 	b.db = db
 	return nil

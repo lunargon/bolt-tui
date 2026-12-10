@@ -4,90 +4,138 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/filepicker"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/lunargon/bolt-tui/src/app"
+	"github.com/lunargon/bolt-tui/src/bolt"
 	"github.com/spf13/cobra"
 )
 
+var (
+	pickerTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#3949AB"))
+	pickerPathStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#1E88E5"))
+	pickerHintStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#626262"))
+	pickerErrorStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#E53935"))
+)
+
 var rootCmd = &cobra.Command{
-	Use:   "bolt-tui",
+	Use:   "bolt-tui [file-or-directory]",
 	Short: "A TUI for viewing and managing BoltDB files",
-	Long:  `A Terminal User Interface (TUI) for viewing and managing BoltDB files.`,
+	Long:  `A Terminal User Interface (TUI) for viewing and managing BoltDB / bbolt files.`,
+	Args:  cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
-		// If a file path is provided, open it directly
 		filePath, _ := cmd.Flags().GetString("file")
-		if filePath != "" {
-			// Convert to absolute path if needed
-			absPath, err := filepath.Abs(filePath)
+		dirFlag, _ := cmd.Flags().GetString("dir")
+
+		switch {
+		case filePath != "":
+			openDatabaseFile(filePath)
+		case dirFlag != "":
+			openFilePicker(dirFlag)
+		case len(args) == 1:
+			absPath, err := filepath.Abs(args[0])
 			if err != nil {
-				fmt.Printf("Error getting absolute path: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Error resolving path %q: %v\n", args[0], err)
 				os.Exit(1)
 			}
-
-			// Check if file exists
-			if _, err = os.Stat(absPath); os.IsNotExist(err) {
-				fmt.Printf("File does not exist: %s\n", absPath)
-				os.Exit(1)
-			}
-
-			// Open the app directly with the provided file
-			appModel, err := app.New(absPath)
+			info, err := os.Stat(absPath)
 			if err != nil {
-				fmt.Printf("Error opening database: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Error accessing %q: %v\n", absPath, err)
 				os.Exit(1)
 			}
-
-			p := tea.NewProgram(appModel, tea.WithAltScreen())
-			if _, err := p.Run(); err != nil {
-				fmt.Printf("Error running program: %v\n", err)
-				os.Exit(1)
+			if info.IsDir() {
+				openFilePicker(absPath)
+			} else {
+				openDatabaseFile(absPath)
 			}
-			return
-		}
-
-		// Otherwise, show the file picker
-		startDir, _ := cmd.Flags().GetString("dir")
-
-		// Handle "." as a special case for current directory
-		if startDir == "." || startDir == "" {
-			// Use current directory
-			currentDir, err := os.Getwd()
-			if err != nil {
-				fmt.Printf("Error getting current directory: %v\n", err)
-				os.Exit(1)
-			}
-			startDir = currentDir
-		} else {
-			// Convert to absolute path if it's not already
-			absPath, err := filepath.Abs(startDir)
-			if err != nil {
-				fmt.Printf("Error getting absolute path: %v\n", err)
-				os.Exit(1)
-			}
-			startDir = absPath
-		}
-
-		// Create file picker model
-		fp := filepicker.New()
-		fp.Cursor = "->"
-		fp.AllowedTypes = []string{".db"}
-		fp.CurrentDirectory = startDir
-
-		m := FilePickerModel{
-			filepicker: fp,
-		}
-
-		p := tea.NewProgram(&m, tea.WithAltScreen())
-		if _, err := p.Run(); err != nil {
-			fmt.Printf("Error running program: %v\n", err)
-			os.Exit(1)
+		default:
+			openFilePicker(".")
 		}
 	},
 }
 
-// FilePickerModel represents the file picker state
+func openDatabaseFile(filePath string) {
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error getting absolute path: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := bolt.ValidateFile(absPath); err != nil {
+		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
+		os.Exit(1)
+	}
+
+	appModel, err := app.New(absPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
+		os.Exit(1)
+	}
+
+	p := tea.NewProgram(appModel, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error running program: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func openFilePicker(dirPath string) {
+	var startDir string
+	if dirPath == "." || dirPath == "" {
+		currentDir, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error getting current directory: %v\n", err)
+			os.Exit(1)
+		}
+		startDir = currentDir
+	} else {
+		absPath, err := filepath.Abs(dirPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error getting absolute path: %v\n", err)
+			os.Exit(1)
+		}
+		info, err := os.Stat(absPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error accessing directory %q: %v\n", absPath, err)
+			os.Exit(1)
+		}
+		if !info.IsDir() {
+			fmt.Fprintf(os.Stderr, "%s is not a directory\n", absPath)
+			os.Exit(1)
+		}
+		startDir = absPath
+	}
+
+	fp := filepicker.New()
+	fp.Cursor = "->"
+	fp.ShowSize = true
+	fp.ShowPermissions = false
+	fp.CurrentDirectory = startDir
+
+	m := FilePickerModel{
+		filepicker: fp,
+	}
+
+	p := tea.NewProgram(&m, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error running program: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+type clearErrorMsg struct{}
+
+func clearErrorAfter(t time.Duration) tea.Cmd {
+	return tea.Tick(t, func(_ time.Time) tea.Msg {
+		return clearErrorMsg{}
+	})
+}
+
+// FilePickerModel represents the file picker state.
 type FilePickerModel struct {
 	filepicker   filepicker.Model
 	selectedFile string
@@ -101,29 +149,42 @@ func (m *FilePickerModel) Init() tea.Cmd {
 
 func (m *FilePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		h := msg.Height - 6
+		if h < 5 {
+			h = 5
+		}
+		m.filepicker.SetHeight(h)
+	case clearErrorMsg:
+		m.err = nil
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c", "q":
 			m.quitting = true
 			return m, tea.Quit
+		case ".":
+			m.filepicker.ShowHidden = !m.filepicker.ShowHidden
+			return m, m.filepicker.Init()
 		}
 	}
 
 	var cmd tea.Cmd
 	m.filepicker, cmd = m.filepicker.Update(msg)
 
-	// Did the user select a file?
 	if didSelect, path := m.filepicker.DidSelectFile(msg); didSelect {
-		// Get the path of the selected file.
-		m.selectedFile = path
+		if err := bolt.ValidateFile(path); err != nil {
+			m.err = err
+			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
+		}
 
-		// Launch the main app with the selected file
 		appModel, err := app.New(path)
 		if err != nil {
 			m.err = err
-			return m, nil
+			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
 		}
 
+		m.selectedFile = path
 		return appModel, appModel.Init()
 	}
 
@@ -135,23 +196,38 @@ func (m *FilePickerModel) View() string {
 		return ""
 	}
 
-	var s string
-	if m.err != nil {
-		s = fmt.Sprintf("\n  Error: %v\n\n%s\n", m.err, m.filepicker.View())
-	} else {
-		s = fmt.Sprintf("\n  Select a BoltDB file:\n\n%s\n", m.filepicker.View())
+	hiddenState := "hidden: off"
+	if m.filepicker.ShowHidden {
+		hiddenState = "hidden: on"
 	}
 
-	return s
+	var s strings.Builder
+	s.WriteString("\n  ")
+	s.WriteString(pickerTitleStyle.Render("Select a BoltDB / bbolt file"))
+	s.WriteString("  ")
+	s.WriteString(pickerPathStyle.Render(m.filepicker.CurrentDirectory))
+	s.WriteString("\n")
+	if m.err != nil {
+		s.WriteString("\n  ")
+		s.WriteString(pickerErrorStyle.Render(fmt.Sprintf("Error: %v", m.err)))
+		s.WriteString("\n")
+	}
+	s.WriteString("\n")
+	s.WriteString(m.filepicker.View())
+	s.WriteString("\n  ")
+	s.WriteString(pickerHintStyle.Render(fmt.Sprintf(". toggle hidden (%s) • enter select • q quit", hiddenState)))
+	s.WriteString("\n")
+
+	return s.String()
 }
 
-// Execute executes the root command
+// Execute executes the root command.
 func Execute() {
 	rootCmd.PersistentFlags().StringP("file", "f", "", "Path to BoltDB file to open directly")
 	rootCmd.PersistentFlags().StringP("dir", "d", "", "Starting directory for file picker (use '.' for current directory)")
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
