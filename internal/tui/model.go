@@ -45,6 +45,10 @@ type Model struct {
 	bucketTop   int
 	currentPath store.BucketPath
 	entries     []store.Entry
+	// entrySummaries caches DetectSummary for entries (same order). It is
+	// computed once per page load: resizing, toggling panes or changing the
+	// display mode rebuild the table rows without re-scanning every value.
+	entrySummaries []string
 
 	pageSize        int
 	currentStartKey []byte
@@ -68,6 +72,14 @@ type Model struct {
 	editMultiline bool
 	editEncoding  decoder.Mode
 	editAutoHex   bool
+
+	// editOriginalRaw holds the value's bytes as read from the database when the
+	// inline editor opened, and editInitialText what the widget showed at that
+	// moment (after any Bubbles sanitizing). Together they let Enter skip the
+	// write when nothing was actually changed.
+	editOriginalRaw []byte
+	editInitialText string
+	editHint        string
 
 	targetBucketPath     store.BucketPath
 	originalBucketName   []byte
@@ -217,6 +229,11 @@ type editorFinishedMsg struct {
 	key      []byte
 	encoding decoder.Mode
 	err      error
+
+	// originalText is what was written to the temp file and originalRaw the
+	// value's bytes at that time, used to detect a save without changes.
+	originalText string
+	originalRaw  []byte
 }
 
 func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
@@ -263,7 +280,12 @@ func (m *Model) buildTableRows(entries []store.Entry) []table.Row {
 	rows := make([]table.Row, len(entries))
 	for i, e := range entries {
 		keyLabel := decoder.FormatKeyLabel(e.Key, e.IsBucket)
-		summary := decoder.DetectSummary(e.Value, e.IsBucket)
+		var summary string
+		if i < len(m.entrySummaries) {
+			summary = m.entrySummaries[i]
+		} else {
+			summary = decoder.DetectSummary(e.Value, e.IsBucket)
+		}
 		if m.showPreviewPane {
 			rows[i] = table.Row{keyLabel, summary}
 		} else {

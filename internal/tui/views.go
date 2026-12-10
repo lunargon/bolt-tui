@@ -382,6 +382,10 @@ func (m *Model) renderEditValueModal(width int) string {
 		sb.WriteString(m.textInput.View())
 	}
 
+	if m.editHint != "" {
+		sb.WriteString("\n\n")
+		sb.WriteString(m.styles.FieldLabel.Render(m.editHint))
+	}
 	if m.err != nil {
 		sb.WriteString("\n\n")
 		sb.WriteString(m.styles.ToastError.Render("Error: " + m.err.Error()))
