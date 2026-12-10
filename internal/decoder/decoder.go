@@ -26,6 +26,17 @@ const (
 	maxGzipDecompress   = 512 * 1024
 	maxTablePreviewSize = 128
 	maxProtobufDepth    = 3
+
+	// maxPrettyJSONBytes is the largest value that is validated and
+	// pretty-printed as JSON; larger values are only sniffed and shown raw.
+	maxPrettyJSONBytes = 256 * 1024
+	// maxPreviewBodyBytes and maxPreviewBodyLines cap the formatted preview
+	// body in every mode.
+	maxPreviewBodyBytes = 64 * 1024
+	maxPreviewBodyLines = 2000
+	// maxBase58PreviewBytes bounds the Base58 preview input: Base58 encoding
+	// is quadratic (64KB took ~5s, freezing the UI on a cursor move).
+	maxBase58PreviewBytes = 2 * 1024
 )
 
 // Mode controls how values (and encoded keys/values) are displayed and edited.
@@ -149,16 +160,49 @@ func FormatByteSize(n int) string {
 	}
 }
 
-// IsJSON reports whether b is a valid JSON object or array.
+// IsJSON reports whether b looks like a JSON object or array. Values up to
+// maxPrettyJSONBytes are fully validated; larger ones are only sniffed (first
+// and last non-space characters are matching braces or brackets), because
+// validating megabytes of JSON on every cursor move stalls the UI.
 func IsJSON(b []byte) bool {
+	isJSON, _ := sniffJSON(b)
+	return isJSON
+}
+
+// sniffJSON reports whether b looks like a JSON object or array, and whether
+// that was confirmed by json.Valid (only done up to maxPrettyJSONBytes).
+func sniffJSON(b []byte) (isJSON, validated bool) {
 	trimmed := bytes.TrimSpace(b)
 	if len(trimmed) < 2 {
-		return false
+		return false, false
 	}
-	if trimmed[0] != '{' && trimmed[0] != '[' {
-		return false
+	first, last := trimmed[0], trimmed[len(trimmed)-1]
+	if (first != '{' || last != '}') && (first != '[' || last != ']') {
+		return false, false
 	}
-	return json.Valid(trimmed)
+	if len(trimmed) > maxPrettyJSONBytes {
+		return true, false
+	}
+	return json.Valid(trimmed), true
+}
+
+func prettyJSON(b []byte) (string, bool) {
+	var out bytes.Buffer
+	if err := json.Indent(&out, bytes.TrimSpace(b), "", "  "); err != nil {
+		return "", false
+	}
+	return out.String(), true
+}
+
+// textSample returns the head of val used for text detection (at most
+// maxInspectBytes, cut on a rune boundary) and whether it is printable UTF-8.
+// Only the sample is scanned, so detection cost does not grow with the value.
+func textSample(val []byte) ([]byte, bool) {
+	if len(val) <= maxInspectBytes {
+		return val, IsPrintableUTF8(val, true)
+	}
+	sample := trimPartialRune(val[:maxInspectBytes])
+	return sample, IsPrintableUTF8(sample, true)
 }
 
 // DetectSummary returns a compact type-and-size summary for the keys table column.
@@ -172,18 +216,27 @@ func DetectSummary(val []byte, isBucket bool) string {
 
 	size := FormatByteSize(len(val))
 
-	if plain, ok := tryGunzip(val); ok {
-		if IsJSON(plain) {
+	if plain, truncated, ok := tryGunzip(val); ok {
+		if truncated {
+			return "Gzip (truncated) • " + size
+		}
+		if isJSON, validated := sniffJSON(plain); isJSON {
+			if !validated {
+				return "Gzip+JSON? • " + size
+			}
 			return "Gzip+JSON • " + size
 		}
 		return "Gzip • " + size
 	}
 
-	if IsJSON(val) {
+	if isJSON, validated := sniffJSON(val); isJSON {
+		if !validated {
+			return "JSON? • " + size
+		}
 		return "JSON • " + size
 	}
 
-	if IsPrintableUTF8(val, true) {
+	if _, printable := textSample(val); printable {
 		return "String • " + size
 	}
 
@@ -225,16 +278,20 @@ func FormatTablePreview(val []byte, isBucket bool, mode Mode) string {
 	case ModeHex:
 		return hex.EncodeToString(preview) + suffix
 	default:
+		_, printable := textSample(val)
 		if mode == ModeAuto {
-			if plain, ok := tryGunzip(val); ok {
+			if plain, truncated, ok := tryGunzip(val); ok {
+				if truncated {
+					return "[gzip (truncated)] " + singleLineUTF8Preview(trimPartialRune(plain))
+				}
 				return "[gzip] " + singleLineUTF8Preview(plain)
 			}
-			if len(val) == 8 && !IsPrintableUTF8(val, true) {
+			if len(val) == 8 && !printable {
 				be := binary.BigEndian.Uint64(val)
 				return fmt.Sprintf("u64:%d (0x%x)", be, be)
 			}
 		}
-		if !IsPrintableUTF8(val, true) {
+		if !printable {
 			return fmt.Sprintf("<binary %s> 0x%s%s", FormatByteSize(len(val)), hex.EncodeToString(preview), suffix)
 		}
 		return singleLineUTF8Preview(val)
@@ -242,7 +299,7 @@ func FormatTablePreview(val []byte, isBucket bool, mode Mode) string {
 }
 
 func singleLineUTF8Preview(val []byte) string {
-	if !IsPrintableUTF8(val, true) {
+	if _, printable := textSample(val); !printable {
 		preview := val
 		if len(preview) > maxTablePreviewSize {
 			preview = preview[:maxTablePreviewSize]
@@ -252,10 +309,7 @@ func singleLineUTF8Preview(val []byte) string {
 	truncated := len(val) > maxTablePreviewSize
 	preview := val
 	if truncated {
-		preview = val[:maxTablePreviewSize]
-		for len(preview) > 0 && !utf8.Valid(preview) {
-			preview = preview[:len(preview)-1]
-		}
+		preview = trimPartialRune(val[:maxTablePreviewSize])
 	}
 	s := string(preview)
 	s = strings.ReplaceAll(s, "\r\n", " ↵ ")
@@ -269,107 +323,233 @@ func singleLineUTF8Preview(val []byte) string {
 
 // FormatPreview returns a human-readable format header and rich multi-line preview body
 // for the Live Value Inspector pane.
+//
+// Detection only looks at the first maxInspectBytes of a value, JSON larger than
+// maxPrettyJSONBytes is shown raw instead of pretty-printed, and the body is capped
+// at maxPreviewBodyLines lines / maxPreviewBodyBytes bytes in every mode, so a
+// single huge value cannot stall the UI.
 func FormatPreview(val []byte, isBucket bool, mode Mode) (header string, body string) {
+	header, body, note := formatPreview(val, isBucket, mode)
+
+	var notes []string
+	if capped, ok := capPreviewBody(body); ok {
+		body = capped
+		notes = append(notes, fmt.Sprintf("... preview limited to %d lines / %s", maxPreviewBodyLines, FormatByteSize(maxPreviewBodyBytes)))
+	}
+	if note != "" {
+		notes = append(notes, note)
+	}
+	if len(notes) > 0 {
+		body += "\n\n" + strings.Join(notes, "\n")
+	}
+	return header, body
+}
+
+// formatPreview builds the uncapped preview. note, if any, explains which part
+// of the value the body covers and is appended after capping.
+func formatPreview(val []byte, isBucket bool, mode Mode) (header, body, note string) {
 	if isBucket {
-		return "Sub-bucket", "Press Enter or l to open this sub-bucket."
+		return "Sub-bucket", "Press Enter or l to open this sub-bucket.", ""
 	}
 	if len(val) == 0 {
-		return "Empty (0B)", "<empty>"
+		return "Empty (0B)", "<empty>", ""
 	}
 
 	rawSize := FormatByteSize(len(val))
-	truncated := len(val) > maxInspectBytes
 	sample := val
-	if truncated {
+	if len(sample) > maxInspectBytes {
 		sample = val[:maxInspectBytes]
+		note = sampleNote("value", len(val), len(sample))
 	}
-
-	var truncNotice string
-	if truncated {
-		truncNotice = fmt.Sprintf("\n\n... truncated (showing first %s of %s)", FormatByteSize(maxInspectBytes), rawSize)
-	}
+	text, printable := textSample(val)
 
 	switch mode {
 	case ModeString:
-		if IsPrintableUTF8(val, true) {
-			for len(sample) > 0 && !utf8.Valid(sample) {
-				sample = sample[:len(sample)-1]
-			}
-			return "UTF-8 String (" + rawSize + ")", string(sample) + truncNotice
+		if printable {
+			return "UTF-8 String (" + rawSize + ")", string(text), note
 		}
-		return "Binary → Hexdump (" + rawSize + ")", FormatHexDump(sample) + truncNotice
+		return "Binary → Hexdump (" + rawSize + ")", FormatHexDump(sample), note
 
 	case ModeHex:
-		return "Hexdump (" + rawSize + ")", FormatHexDump(sample) + truncNotice
+		return "Hexdump (" + rawSize + ")", FormatHexDump(sample), note
 
 	case ModeBase64:
 		encoded := base64.StdEncoding.EncodeToString(sample)
-		return "Base64 (" + rawSize + ")", wrapColumns(encoded, 76) + truncNotice
+		return "Base64 (" + rawSize + ")", wrapColumns(encoded, 76), note
 
 	case ModeBase58:
-		encoded := base58.Encode(sample)
-		return "Base58 (" + rawSize + ")", wrapColumns(encoded, 76) + truncNotice
-
-	default: // ModeAuto
-		if plain, ok := tryGunzip(val); ok {
-			plainSize := FormatByteSize(len(plain))
-			if IsJSON(plain) {
-				var out bytes.Buffer
-				if err := json.Indent(&out, bytes.TrimSpace(plain), "", "  "); err == nil {
-					return fmt.Sprintf("Gzip → JSON (%s → %s)", rawSize, plainSize), out.String()
-				}
-			}
-			if IsPrintableUTF8(plain, true) {
-				return fmt.Sprintf("Gzip → UTF-8 (%s → %s)", rawSize, plainSize), string(plain)
-			}
-			plainSample := plain
-			if len(plainSample) > maxInspectBytes {
-				plainSample = plainSample[:maxInspectBytes]
-			}
-			return fmt.Sprintf("Gzip → Binary (%s → %s)", rawSize, plainSize), FormatHexDump(plainSample)
+		if len(val) > maxBase58PreviewBytes {
+			encoded := base58.Encode(val[:maxBase58PreviewBytes])
+			return "Base58 (" + rawSize + ")", wrapColumns(encoded, 76),
+				fmt.Sprintf("... truncated (value is %s; showing Base58 of the first %s only)", rawSize, FormatByteSize(maxBase58PreviewBytes))
 		}
-
-		if IsJSON(val) {
-			var out bytes.Buffer
-			if err := json.Indent(&out, bytes.TrimSpace(val), "", "  "); err == nil {
-				return "JSON (" + rawSize + ")", out.String()
-			}
-		}
-
-		if IsPrintableUTF8(val, true) {
-			for len(sample) > 0 && !utf8.Valid(sample) {
-				sample = sample[:len(sample)-1]
-			}
-			return "UTF-8 String (" + rawSize + ")", string(sample) + truncNotice
-		}
-
-		if fields, ok := tryDecodeProtobuf(val, 0); ok && (len(val) != 8 || hasStructuredProtoField(fields)) {
-			return "Protobuf Wire (" + rawSize + ")", formatProtoFields(fields, 0) + "\n--- Raw Hexdump ---\n" + FormatHexDump(sample) + truncNotice
-		}
-
-		if len(val) == 8 {
-			return "8-Byte Numeric / Binary (8B)", formatUint64Detail(val) + "\n\n--- Hexdump ---\n" + FormatHexDump(val)
-		}
-
-		return "Binary (" + rawSize + ")", FormatHexDump(sample) + truncNotice
+		return "Base58 (" + rawSize + ")", wrapColumns(base58.Encode(val), 76), ""
 	}
+
+	// ModeAuto
+	if plain, gzTruncated, ok := tryGunzip(val); ok {
+		if gzTruncated {
+			return formatTruncatedGzip(val, plain)
+		}
+		return formatGzip(rawSize, plain)
+	}
+
+	if isJSON, validated := sniffJSON(val); isJSON {
+		if validated {
+			if pretty, ok := prettyJSON(val); ok {
+				return "JSON (" + rawSize + ")", pretty, ""
+			}
+		} else if printable {
+			return fmt.Sprintf("JSON (%s — too large to pretty-print, showing first %s raw)", rawSize, FormatByteSize(len(text))), string(text), note
+		}
+	}
+
+	if printable {
+		return "UTF-8 String (" + rawSize + ")", string(text), note
+	}
+
+	if fields, ok := tryDecodeProtobuf(val, 0); ok && (len(val) != 8 || hasStructuredProtoField(fields)) {
+		return "Protobuf Wire (" + rawSize + ")", formatProtoFields(fields, 0) + "\n--- Raw Hexdump ---\n" + FormatHexDump(sample), note
+	}
+
+	if len(val) == 8 {
+		return "8-Byte Numeric / Binary (8B)", formatUint64Detail(val) + "\n\n--- Hexdump ---\n" + FormatHexDump(val), ""
+	}
+
+	return "Binary (" + rawSize + ")", FormatHexDump(sample), note
 }
 
-func tryGunzip(val []byte) ([]byte, bool) {
+// formatGzip previews a gzip value whose content fit within maxGzipDecompress.
+func formatGzip(rawSize string, plain []byte) (header, body, note string) {
+	sizes := fmt.Sprintf("%s → %s", rawSize, FormatByteSize(len(plain)))
+	sample := plain
+	if len(sample) > maxInspectBytes {
+		sample = plain[:maxInspectBytes]
+		note = sampleNote("decompressed value", len(plain), len(sample))
+	}
+	text, printable := textSample(plain)
+
+	if isJSON, validated := sniffJSON(plain); isJSON {
+		if validated {
+			if pretty, ok := prettyJSON(plain); ok {
+				return "Gzip → JSON (" + sizes + ")", pretty, ""
+			}
+		} else if printable {
+			return fmt.Sprintf("Gzip → JSON (%s — too large to pretty-print, showing first %s raw)", sizes, FormatByteSize(len(text))), string(text), note
+		}
+	}
+	if printable {
+		return "Gzip → UTF-8 (" + sizes + ")", string(text), note
+	}
+	return "Gzip → Binary (" + sizes + ")", FormatHexDump(sample), note
+}
+
+func sampleNote(what string, total, shown int) string {
+	return fmt.Sprintf("... truncated (%s is %s; preview covers at most the first %s)", what, FormatByteSize(total), FormatByteSize(shown))
+}
+
+// capPreviewBody cuts body to at most maxPreviewBodyLines lines and
+// maxPreviewBodyBytes bytes, on a rune boundary. ok reports whether it was cut.
+func capPreviewBody(body string) (string, bool) {
+	limit := min(len(body), maxPreviewBodyBytes)
+	cut := limit
+	for i, lines := 0, 0; i < limit; i++ {
+		if body[i] == '\n' {
+			lines++
+			if lines == maxPreviewBodyLines {
+				cut = i
+				break
+			}
+		}
+	}
+	if cut == len(body) {
+		return body, false
+	}
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	return body[:cut], true
+}
+
+// FormatForCopy returns the complete text for copying a value to the clipboard.
+// In Auto mode JSON is pretty-printed (whatever its size) and text is copied
+// as-is; other values and modes use the same encoding as the external editor.
+// Unlike FormatPreview the result is never truncated.
+func FormatForCopy(val []byte, mode Mode) string {
+	if mode == ModeAuto && IsJSON(val) {
+		if pretty, ok := prettyJSON(val); ok {
+			return pretty
+		}
+	}
+	text, _, _ := EncodeForExternalEdit(val, mode)
+	return text
+}
+
+// tryGunzip decompresses at most maxGzipDecompress bytes of a gzip value.
+// truncated reports that the stream holds more data than was returned.
+func tryGunzip(val []byte) (plain []byte, truncated bool, ok bool) {
 	if len(val) < 18 || val[0] != 0x1f || val[1] != 0x8b {
-		return nil, false
+		return nil, false, false
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(val))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer zr.Close()
 
-	plain, err := io.ReadAll(io.LimitReader(zr, maxGzipDecompress))
+	// Read one byte past the limit to tell "exactly max" from "cut at max".
+	plain, err = io.ReadAll(io.LimitReader(zr, maxGzipDecompress+1))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	return plain, true
+	if len(plain) > maxGzipDecompress {
+		return plain[:maxGzipDecompress], true, true
+	}
+	return plain, false, true
+}
+
+// gzipOriginalSize estimates the uncompressed size of a truncated gzip value
+// from its trailer (ISIZE: the last 4 bytes, little-endian, size mod 2^32).
+// The estimate only describes the last member of a multi-member stream and
+// wraps above 4GB; when it is not larger than what was already decompressed it
+// is clearly wrong, and only a lower bound is returned.
+func gzipOriginalSize(val []byte) string {
+	isize := int64(binary.LittleEndian.Uint32(val[len(val)-4:]))
+	if isize <= maxGzipDecompress {
+		return ">" + FormatByteSize(maxGzipDecompress)
+	}
+	return "~" + FormatByteSize(int(isize))
+}
+
+// formatTruncatedGzip previews the decompressed prefix of a gzip value whose
+// content exceeds maxGzipDecompress. The prefix is never parsed as JSON: a cut
+// document is not valid JSON and would otherwise fall through to garbage.
+func formatTruncatedGzip(val, plain []byte) (header, body, note string) {
+	rawSize := FormatByteSize(len(val))
+	origSize := gzipOriginalSize(val)
+	limit := FormatByteSize(maxGzipDecompress)
+	note = fmt.Sprintf("... truncated: decompressed the first %s of %s (size estimated from the gzip trailer); preview covers at most the first %s",
+		limit, origSize, FormatByteSize(maxInspectBytes))
+
+	if text, printable := textSample(plain); printable {
+		return fmt.Sprintf("Gzip → UTF-8 (%s → %s, truncated at %s)", rawSize, origSize, limit), string(text), note
+	}
+
+	sample := plain[:min(len(plain), maxInspectBytes)]
+	return fmt.Sprintf("Gzip → Binary (%s → %s, truncated at %s)", rawSize, origSize, limit), FormatHexDump(sample), note
+}
+
+// trimPartialRune drops an incomplete UTF-8 sequence left at the end of b by a
+// byte-based cut. At most utf8.UTFMax-1 bytes are removed.
+func trimPartialRune(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax-1 && len(b) > 0; i++ {
+		r, size := utf8.DecodeLastRune(b)
+		if r != utf8.RuneError || size != 1 {
+			break
+		}
+		b = b[:len(b)-1]
+	}
+	return b
 }
 
 func formatUint64Detail(val []byte) string {
@@ -578,17 +758,40 @@ func wrapColumns(s string, width int) string {
 	return sb.String()
 }
 
-// EncodeForEdit converts raw bytes into an editable string under the preferred Mode.
-// When preferred is ModeAuto or ModeString and raw contains non-UTF8 bytes, it
-// automatically falls back to ModeHex with autoHex=true so binary data is never corrupted.
+// EncodeForEdit converts raw bytes into an editable string under the preferred Mode
+// for the in-TUI text widgets.
+//
+// When preferred is ModeAuto or ModeString it automatically falls back to ModeHex
+// with autoHex=true if raw is not printable UTF-8, or if it contains tabs or
+// carriage returns: the Bubbles textinput/textarea widgets rewrite those
+// characters (tab → spaces, CR → LF), so editing them as text would silently
+// change the stored bytes.
 func EncodeForEdit(raw []byte, preferred Mode, allowNewlines bool) (text string, editMode Mode, autoHex bool) {
+	return encodeForEdit(raw, preferred, allowNewlines, false)
+}
+
+// EncodeForExternalEdit is like EncodeForEdit for values (newlines allowed), but keeps
+// tabs and carriage returns as text. Use it for destinations that preserve every
+// character, such as a file opened in $EDITOR or the clipboard.
+func EncodeForExternalEdit(raw []byte, preferred Mode) (text string, editMode Mode, autoHex bool) {
+	return encodeForEdit(raw, preferred, true, true)
+}
+
+// HasTabOrCR reports whether b contains a tab or a carriage return.
+func HasTabOrCR(b []byte) bool {
+	return bytes.ContainsAny(b, "\t\r")
+}
+
+func encodeForEdit(raw []byte, preferred Mode, allowNewlines, keepTabsAndCR bool) (string, Mode, bool) {
 	effective := preferred
 	if effective == ModeAuto {
 		effective = ModeString
 	}
 
-	if effective == ModeString && !IsPrintableUTF8(raw, allowNewlines) {
-		return hex.EncodeToString(raw), ModeHex, true
+	if effective == ModeString {
+		if !IsPrintableUTF8(raw, allowNewlines) || (!keepTabsAndCR && HasTabOrCR(raw)) {
+			return hex.EncodeToString(raw), ModeHex, true
+		}
 	}
 
 	switch effective {

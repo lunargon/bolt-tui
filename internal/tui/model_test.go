@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -370,5 +371,288 @@ func TestModel_ReadOnlyMode(t *testing.T) {
 	drainCmd(t, m, cmd)
 	if len(m.currentPath) != 2 || string(m.currentPath[1]) != "sub" {
 		t.Fatalf("expected drill-down in read-only mode, got %q", decoder.FormatBucketPath(m.currentPath))
+	}
+}
+
+var editCaseBucket = []byte("edit")
+
+// seedValuesDB creates a database with a single "edit" bucket holding vals.
+func seedValuesDB(t *testing.T, vals map[string][]byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "edit_test.db")
+	raw, err := bbolt.Open(path, 0600, nil)
+	if err != nil {
+		t.Fatalf("bbolt.Open: %v", err)
+	}
+	if err := raw.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket(editCaseBucket)
+		if err != nil {
+			return err
+		}
+		for k, v := range vals {
+			if err := b.Put([]byte(k), v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed update: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("raw.Close: %v", err)
+	}
+	return path
+}
+
+func openValuesModel(t *testing.T, vals map[string][]byte) *Model {
+	t.Helper()
+	m, err := NewWithOptions(seedValuesDB(t, vals), Options{})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	m.toastDuration = 0
+	t.Cleanup(m.Close)
+	drainCmd(t, m, m.Init())
+	return m
+}
+
+func selectKey(t *testing.T, m *Model, k string) {
+	t.Helper()
+	for i, e := range m.entries {
+		if string(e.Key) == k {
+			m.table.SetCursor(i)
+			m.syncPreview()
+			return
+		}
+	}
+	t.Fatalf("key %q not found in entries", k)
+}
+
+func getEditValue(t *testing.T, m *Model, k string) []byte {
+	t.Helper()
+	v, err := m.db.GetValue(store.BucketPath{editCaseBucket}, []byte(k))
+	if err != nil {
+		t.Fatalf("GetValue(%q): %v", k, err)
+	}
+	return v
+}
+
+func editValueCases() map[string][]byte {
+	return map[string][]byte{
+		"tab":         []byte("a\tb"),
+		"crlf":        []byte("line1\r\nline2"),
+		"cr":          []byte("line1\rline2"),
+		"nl_tab":      []byte("x\n\ty"),
+		"trailing":    []byte("hello\n"),
+		"binary":      {0x00, 0xfe, 0xff, 0x01},
+		"replacement": []byte("x�y"),
+		"plain":       []byte("hello"),
+		"json":        []byte("{\n  \"a\": 1\n}"),
+	}
+}
+
+func TestEditValue_NoopEnterPreservesBytes(t *testing.T) {
+	cases := editValueCases()
+	for _, mode := range []decoder.Mode{decoder.ModeAuto, decoder.ModeString} {
+		for name, want := range cases {
+			t.Run(mode.String()+"/"+name, func(t *testing.T) {
+				m := openValuesModel(t, cases)
+				m.displayMode = mode
+				selectKey(t, m, name)
+
+				_, _ = m.Update(sendRune('e'))
+				if m.state != stateEditValue {
+					t.Fatalf("expected stateEditValue, got %v", m.state)
+				}
+				_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				drainCmd(t, m, cmd)
+
+				if m.state != stateBrowse {
+					t.Fatalf("expected editor closed, state=%v err=%v", m.state, m.err)
+				}
+				if m.toastMsg != "No changes" {
+					t.Fatalf("expected 'No changes' toast, got %q", m.toastMsg)
+				}
+				if got := getEditValue(t, m, name); !bytes.Equal(got, want) {
+					t.Fatalf("value changed by a no-op edit: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestEditValue_TabAndCROpenAsHex(t *testing.T) {
+	cases := editValueCases()
+	for _, name := range []string{"tab", "crlf", "cr", "nl_tab", "replacement"} {
+		t.Run(name, func(t *testing.T) {
+			m := openValuesModel(t, cases)
+			selectKey(t, m, name)
+			_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+			if m.state != stateEditValue {
+				t.Fatalf("expected stateEditValue, got %v", m.state)
+			}
+			if m.editEncoding != decoder.ModeHex || !m.editAutoHex {
+				t.Fatalf("expected auto-hex editing, got enc=%v autoHex=%v", m.editEncoding, m.editAutoHex)
+			}
+			if m.editMultiline {
+				t.Fatal("hex text should use the single-line input")
+			}
+			if !strings.Contains(m.View(), "$EDITOR") {
+				t.Fatal("expected the edit modal to suggest $EDITOR for text values opened as hex")
+			}
+		})
+	}
+
+	// Plain text and newline-only text still open as text.
+	for _, name := range []string{"plain", "trailing", "json"} {
+		m := openValuesModel(t, cases)
+		selectKey(t, m, name)
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if m.editEncoding != decoder.ModeString || m.editAutoHex {
+			t.Fatalf("%s: expected String editing, got enc=%v autoHex=%v", name, m.editEncoding, m.editAutoHex)
+		}
+	}
+}
+
+func TestEditValue_ChangedValueStillSaves(t *testing.T) {
+	cases := editValueCases()
+	m := openValuesModel(t, cases)
+
+	// Text edit.
+	selectKey(t, m, "plain")
+	_, _ = m.Update(sendRune('e'))
+	typeString(m, " world")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(t, m, cmd)
+	if got := getEditValue(t, m, "plain"); string(got) != "hello world" {
+		t.Fatalf("expected 'hello world', got %q", got)
+	}
+
+	// Hex edit of a tab value: a\tb (610962) -> a\nb (610a62).
+	selectKey(t, m, "tab")
+	_, _ = m.Update(sendRune('e'))
+	m.textInput.SetValue("610a62")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(t, m, cmd)
+	if got := getEditValue(t, m, "tab"); string(got) != "a\nb" {
+		t.Fatalf("expected 'a\\nb', got %q", got)
+	}
+
+	// Whitespace-only hex reformatting decodes to the same bytes: no write.
+	selectKey(t, m, "binary")
+	_, _ = m.Update(sendRune('e'))
+	m.textInput.SetValue("00 fe ff 01")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(t, m, cmd)
+	if m.state != stateBrowse || m.toastMsg != "No changes" {
+		t.Fatalf("expected 'No changes' for reformatted hex, state=%v toast=%q", m.state, m.toastMsg)
+	}
+	if got := getEditValue(t, m, "binary"); !bytes.Equal(got, cases["binary"]) {
+		t.Fatalf("binary value changed: %x", got)
+	}
+}
+
+func TestRenameKey_TabNameOpensAsHex(t *testing.T) {
+	m := openValuesModel(t, map[string][]byte{"a\tb": []byte("v")})
+	selectKey(t, m, "a\tb")
+	_, _ = m.Update(sendRune('r'))
+	if m.state != stateRenameKey || m.editEncoding != decoder.ModeHex || !m.editAutoHex {
+		t.Fatalf("expected hex rename, state=%v enc=%v autoHex=%v", m.state, m.editEncoding, m.editAutoHex)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(t, m, cmd)
+	if got := getEditValue(t, m, "a\tb"); string(got) != "v" {
+		t.Fatalf("key with tab should be untouched by a no-op rename, got %q", got)
+	}
+}
+
+func TestExternalEditor_NoChangeAndVimTrailingNewline(t *testing.T) {
+	vals := map[string][]byte{
+		"hello": []byte("hello"),
+		"multi": []byte("a\nb\n"),
+		"tabs":  []byte("{\n\t\"a\": 1\r\n}"),
+	}
+
+	cases := []struct {
+		name     string
+		key      string
+		fileText string
+		want     string
+		noChange bool
+	}{
+		{name: "unchanged", key: "hello", fileText: "hello", want: "hello", noChange: true},
+		{name: "vim fixeol", key: "hello", fileText: "hello\n", want: "hello", noChange: true},
+		{name: "crlf eol", key: "hello", fileText: "hello\r\n", want: "hello", noChange: true},
+		{name: "edited + eol", key: "hello", fileText: "world\n", want: "world"},
+		{name: "edited + crlf eol", key: "hello", fileText: "world\r\n", want: "world"},
+		{name: "extra blank line kept", key: "hello", fileText: "world\n\n", want: "world\n\n"},
+		{name: "original eol kept", key: "multi", fileText: "a\nb\n", want: "a\nb\n", noChange: true},
+		{name: "original eol edited", key: "multi", fileText: "a\nc\n", want: "a\nc\n"},
+		{name: "tabs as text", key: "tabs", fileText: "{\n\t\"a\": 1\r\n}\n", want: "{\n\t\"a\": 1\r\n}", noChange: true},
+		{name: "tabs edited", key: "tabs", fileText: "{\n\t\"a\": 2\r\n}\n", want: "{\n\t\"a\": 2\r\n}"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := openValuesModel(t, vals)
+			selectKey(t, m, tc.key)
+			entry, _ := m.selectedEntry()
+
+			msg, err := m.prepareExternalEdit(entry)
+			if err != nil {
+				t.Fatalf("prepareExternalEdit: %v", err)
+			}
+			if msg.encoding != decoder.ModeString {
+				t.Fatalf("expected the editor file to hold text, got %v", msg.encoding)
+			}
+			written, err := os.ReadFile(msg.tmpPath)
+			if err != nil || !bytes.Equal(written, vals[tc.key]) {
+				t.Fatalf("temp file = %q (err=%v), want %q", written, err, vals[tc.key])
+			}
+
+			// Simulate the editor saving the file.
+			if err := os.WriteFile(msg.tmpPath, []byte(tc.fileText), 0600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			_, cmd := m.Update(msg)
+			drainCmd(t, m, cmd)
+
+			if got := getEditValue(t, m, tc.key); string(got) != tc.want {
+				t.Fatalf("stored %q, want %q", got, tc.want)
+			}
+			if tc.noChange && m.toastMsg != "No changes" {
+				t.Fatalf("expected 'No changes' toast, got %q", m.toastMsg)
+			}
+			if !tc.noChange && m.toastMsg != "✓ Updated from editor" {
+				t.Fatalf("expected update toast, got %q (err=%v)", m.toastMsg, m.err)
+			}
+			if _, err := os.Stat(msg.tmpPath); !os.IsNotExist(err) {
+				t.Fatalf("expected temp file to be removed, stat err=%v", err)
+			}
+		})
+	}
+}
+
+func TestEntrySummariesComputedOncePerLoad(t *testing.T) {
+	m := openValuesModel(t, map[string][]byte{"a": []byte("1"), "b": []byte(`{"x":1}`)})
+	if len(m.entrySummaries) != len(m.entries) || m.entrySummaries[1] != "JSON • 7B" {
+		t.Fatalf("unexpected summaries %q for %d entries", m.entrySummaries, len(m.entries))
+	}
+
+	// Resizing, toggling panes and changing mode reuse the cached summaries.
+	m.entrySummaries[0] = "cached"
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	_, _ = m.Update(sendRune('p'))
+	_, _ = m.Update(sendRune('m'))
+	if got := m.table.Rows()[0][1]; got != "cached" {
+		t.Fatalf("expected the cached summary to be reused, got %q", got)
+	}
+
+	// A reload recomputes them.
+	drainCmd(t, m, m.loadEntries(m.currentPath, nil))
+	if got := m.table.Rows()[0][1]; got != "String • 1B" {
+		t.Fatalf("expected recomputed summary after reload, got %q", got)
 	}
 }

@@ -53,6 +53,12 @@ type FilePickerModel struct {
 	readOnly     bool
 	quitting     bool
 	err          error
+
+	// lastSize remembers the most recent terminal size so the database view
+	// opened from the picker starts with the real dimensions instead of the
+	// TUI's 120x32 defaults (Bubble Tea only sends WindowSizeMsg once at startup
+	// and on actual resizes).
+	lastSize *tea.WindowSizeMsg
 }
 
 // Init initializes the file picker by scanning the starting directory.
@@ -64,6 +70,8 @@ func (m *FilePickerModel) Init() tea.Cmd {
 func (m *FilePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		size := msg
+		m.lastSize = &size
 		h := max(5, msg.Height-6)
 		m.filepicker.SetHeight(h)
 	case clearErrorMsg:
@@ -84,22 +92,35 @@ func (m *FilePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.filepicker, cmd = m.filepicker.Update(msg)
 
 	if didSelect, path := m.filepicker.DidSelectFile(msg); didSelect {
-		if err := store.ValidateFile(path); err != nil {
-			m.err = err
-			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
-		}
-
-		appModel, err := tui.NewWithOptions(path, tui.Options{ReadOnly: m.readOnly})
+		next, initCmd, err := m.openSelected(path)
 		if err != nil {
 			m.err = err
 			return m, tea.Batch(cmd, clearErrorAfter(3*time.Second))
 		}
-
-		m.selectedFile = path
-		return appModel, appModel.Init()
+		return next, initCmd
 	}
 
 	return m, cmd
+}
+
+// openSelected validates path, opens it in the database TUI and hands over the
+// last known terminal size so the new model lays itself out correctly.
+func (m *FilePickerModel) openSelected(path string) (tea.Model, tea.Cmd, error) {
+	if err := store.ValidateFile(path); err != nil {
+		return nil, nil, err
+	}
+
+	appModel, err := tui.NewWithOptions(path, tui.Options{ReadOnly: m.readOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if m.lastSize != nil {
+		_, _ = appModel.Update(*m.lastSize)
+	}
+
+	m.selectedFile = path
+	return appModel, appModel.Init(), nil
 }
 
 // View renders the file picker interface.
