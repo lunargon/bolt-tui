@@ -82,12 +82,43 @@ bolt-tui --snapshot /path/to/live.db
 | `[file-or-directory]` | Optional positional path to open a file directly or start the picker in a directory |
 | `-f, --file string` | Path to a BoltDB/bbolt file to open directly |
 | `-d, --dir string` | Starting directory for the file picker (use `.` for current directory) |
+| `-c, --connect string` | Connect to a live `pkg/boltdebug` Unix socket or TCP address |
 | `-w, --write` | Open database in read-write mode (default is read-only) |
 | `-r, --read-only` | Open database in read-only mode (default; kept for compatibility) |
 | `--snapshot` | Open a point-in-time CoW snapshot copy of the database (read-only) |
 | `--no-snapshot` | Disable automatic snapshot fallback when the database file is locked |
 | `-v, --version` | Print version information |
 | `-h, --help` | Show CLI help |
+
+### Live Debugging (`--snapshot` & `pkg/boltdebug`)
+
+When another Go service holds an exclusive write lock (`LOCK_EX`) on a `bbolt` database, you have two safe ways to inspect it live:
+
+1. **Zero-config CoW Snapshot (`--snapshot` / auto-fallback)**:
+   Opening a locked file in default read-only mode automatically clones a point-in-time snapshot (`clonefile` on APFS, `FICLONE` on Linux Btrfs/XFS, or stream copy elsewhere) and cleans it up on exit. Press `Ctrl+r` / `F5` to refresh.
+
+2. **Zero-copy Live Sidecar (`pkg/boltdebug`)**:
+   Embed the lightweight, zero-TUI-dependency package in your Go service (dev/troubleshooting):
+
+   ```go
+   import "github.com/lunargon/bolt-tui/pkg/boltdebug"
+
+   srv, err := boltdebug.ListenUnix(ctx, db, "/tmp/myapp-bolt.sock", boltdebug.Options{
+       AllowWrite: false, // keep read-only unless intentionally mutating dev data
+   })
+   if err != nil {
+       log.Fatal(err)
+   }
+   defer srv.Close()
+   ```
+
+   Then connect directly to the open `*bbolt.DB` in real time:
+
+   ```bash
+   bolt-tui --connect /tmp/myapp-bolt.sock
+   # or with loopback TCP:
+   bolt-tui --connect tcp://127.0.0.1:9456
+   ```
 
 ### Display & Decode Modes
 
@@ -141,10 +172,13 @@ bolt-tui/
 ├── .github/workflows/ci.yml   # Format, vet, race tests, and build CI
 ├── doc.go                     # Package GoDoc for pkg.go.dev
 ├── main.go                    # Root CLI entrypoint
+├── pkg/
+│   └── boltdebug/             # Zero-TUI-dependency live debug sidecar server
 ├── internal/
 │   ├── cli/                   # Cobra command, flags, and file picker
 │   ├── decoder/               # Auto-decoder (JSON, Gzip, Protobuf, uint64, Hexdump)
-│   ├── store/                 # Memory-safe bbolt wrapper, pagination, validation
+│   ├── remote/                # boltdebug HTTP+JSON client implementing store.Backend
+│   ├── store/                 # Memory-safe bbolt wrapper, CoW snapshots, validation
 │   ├── tui/                   # 3-pane Bubble Tea model, handlers, views, keymaps
 │   │   └── styles/            # High-contrast Lip Gloss theme
 │   └── seed/                  # Sample database generator for manual testing

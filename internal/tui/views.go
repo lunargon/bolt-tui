@@ -34,6 +34,10 @@ func (m *Model) renderTopBar() string {
 
 	var rightParts []string
 	switch {
+	case m.db.Mode() == store.ModeRemote && m.db.IsReadOnly():
+		rightParts = append(rightParts, m.styles.LiveROBadge.Render("LIVE • RO"))
+	case m.db.Mode() == store.ModeRemote:
+		rightParts = append(rightParts, m.styles.LiveRWBadge.Render("LIVE • RW"))
 	case m.db.Mode() == store.ModeSnapshot:
 		rightParts = append(rightParts, m.styles.SnapshotBadge.Render("SNAPSHOT • RO"))
 	case m.db.IsReadOnly():

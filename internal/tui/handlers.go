@@ -30,6 +30,8 @@ func (m *Model) requireWritable() (tea.Cmd, bool) {
 		switch m.db.Mode() {
 		case store.ModeSnapshot:
 			msg = "snapshot is read-only (press Ctrl+R to refresh)"
+		case store.ModeRemote:
+			msg = "read-only live connection (pass --write / -w if server allows writes)"
 		default:
 			msg = "read-only mode (re-open with --write / -w to edit)"
 		}
@@ -57,8 +59,11 @@ func (m *Model) handleRefreshed(msg refreshedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.err = nil
 	label := "✓ Reloaded"
-	if m.db.Mode() == store.ModeSnapshot {
+	switch m.db.Mode() {
+	case store.ModeSnapshot:
 		label = "✓ Snapshot refreshed"
+	case store.ModeRemote:
+		label = "✓ Live view refreshed"
 	}
 	return m, tea.Batch(m.loadBuckets, m.setToast(label, false))
 }
