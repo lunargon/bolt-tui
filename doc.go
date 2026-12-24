@@ -19,17 +19,21 @@
 //
 //	bolt-tui
 //
-// Open a database file or start the picker in a directory directly:
+// Open a database file or start the picker in a directory directly (read-only by default):
 //
 //	bolt-tui /path/to/database.db
 //	bolt-tui /path/to/directory
-//	bolt-tui --read-only /path/to/database.db
+//	bolt-tui --write /path/to/database.db
+//	bolt-tui --snapshot /path/to/database.db
 //
 // # Flags
 //
 //	-f, --file string   Path to BoltDB/bbolt file to open directly
 //	-d, --dir string    Starting directory for the file picker
-//	-r, --read-only     Open the database in safe read-only mode
+//	-w, --write         Open the database in read-write mode (default is read-only)
+//	-r, --read-only     Open the database in safe read-only mode (default)
+//	    --snapshot      Open a point-in-time CoW snapshot copy (read-only)
+//	    --no-snapshot   Disable automatic snapshot fallback when the file is locked
 //	-v, --version       Print version information
 //	-h, --help          Show help
 //
@@ -39,6 +43,6 @@
 //   - Smart Auto-Decoder (pretty JSON, Gzip decompression, schema-less Protobuf wire, uint64/timestamps, canonical Hexdump)
 //   - Single-key shortcuts (a, n, e, E, r, d, y, m, ?, q) with universal Enter-to-save editing
 //   - Powered by go.etcd.io/bbolt with pre-open magic-header validation
-//   - Safe read-only mode (-r / --read-only) allowing concurrent inspection
+//   - Read-only by default (-w / --write to edit) with automatic CoW snapshot fallback on locked files (Ctrl+R to refresh)
 //   - Recursive nested bucket drill-down and single-transaction cursor pagination
 package main

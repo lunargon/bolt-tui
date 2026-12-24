@@ -56,18 +56,23 @@ Open the interactive file picker in the current working directory:
 bolt-tui
 ```
 
-Open a database file or start the picker in a specific directory directly:
+Open a database file or start the picker in a specific directory directly (read-only by default):
 
 ```bash
 bolt-tui /path/to/your/database.db
 bolt-tui /path/to/directory
 ```
 
-Open safely in read-only mode:
+Opt into read-write mode explicitly with `-w` / `--write`:
 
 ```bash
-bolt-tui -r /path/to/your/database.db
-bolt-tui --read-only
+bolt-tui -w /path/to/your/database.db
+```
+
+Inspect a live database locked by another process using a point-in-time CoW snapshot (`--snapshot` is explicit; read-only mode also falls back automatically when hitting `ErrTimeout` unless `--no-snapshot` is passed):
+
+```bash
+bolt-tui --snapshot /path/to/live.db
 ```
 
 ### CLI Flags
@@ -77,7 +82,10 @@ bolt-tui --read-only
 | `[file-or-directory]` | Optional positional path to open a file directly or start the picker in a directory |
 | `-f, --file string` | Path to a BoltDB/bbolt file to open directly |
 | `-d, --dir string` | Starting directory for the file picker (use `.` for current directory) |
-| `-r, --read-only` | Open database in read-only mode |
+| `-w, --write` | Open database in read-write mode (default is read-only) |
+| `-r, --read-only` | Open database in read-only mode (default; kept for compatibility) |
+| `--snapshot` | Open a point-in-time CoW snapshot copy of the database (read-only) |
+| `--no-snapshot` | Disable automatic snapshot fallback when the database file is locked |
 | `-v, --version` | Print version information |
 | `-h, --help` | Show CLI help |
 
@@ -111,6 +119,7 @@ Press `m` to cycle modes instantly (or `M` / `Ctrl+o` to open the mode menu):
 | `Backspace` / `h` | Navigate up to parent bucket (or focus Buckets pane) |
 | `[` / `PgUp`, `]` / `PgDn` | Previous / next page |
 | `m` / `M` | Cycle display mode / Open mode selector |
+| `Ctrl+r` / `F5` | Refresh CoW snapshot or reload current view |
 | `?` | Toggle keyboard shortcuts modal |
 | `q`, `Ctrl+c` | Quit |
 

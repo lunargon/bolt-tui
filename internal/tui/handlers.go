@@ -26,11 +26,41 @@ func editModeFor(display decoder.Mode) decoder.Mode {
 
 func (m *Model) requireWritable() (tea.Cmd, bool) {
 	if m.db.IsReadOnly() {
-		err := errors.New("database is opened in read-only mode")
+		var msg string
+		switch m.db.Mode() {
+		case store.ModeSnapshot:
+			msg = "snapshot is read-only (press Ctrl+R to refresh)"
+		default:
+			msg = "read-only mode (re-open with --write / -w to edit)"
+		}
+		err := errors.New(msg)
 		m.err = err
 		return m.setToast(err.Error(), true), false
 	}
 	return nil, true
+}
+
+type refreshedMsg struct {
+	err error
+}
+
+func (m *Model) refreshBackend() tea.Cmd {
+	return func() tea.Msg {
+		return refreshedMsg{err: m.db.Refresh()}
+	}
+}
+
+func (m *Model) handleRefreshed(msg refreshedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.err = msg.err
+		return m, m.setToast("refresh failed: "+msg.err.Error(), true)
+	}
+	m.err = nil
+	label := "✓ Reloaded"
+	if m.db.Mode() == store.ModeSnapshot {
+		label = "✓ Snapshot refreshed"
+	}
+	return m, tea.Batch(m.loadBuckets, m.setToast(label, false))
 }
 
 func (m *Model) setFocus(f paneFocus) {
@@ -172,6 +202,9 @@ func (m *Model) handleBrowseState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.table.SetRows(m.buildTableRows(m.entries))
 		m.syncPreview()
 		return m, m.setToast("Mode: "+m.displayMode.String(), false)
+
+	case key.Matches(msg, m.keyMap.Refresh):
+		return m, m.refreshBackend()
 
 	case key.Matches(msg, m.keyMap.SelectMode):
 		modes := decoder.AllModes()

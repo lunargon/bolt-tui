@@ -103,6 +103,26 @@ func resolveDirPath(dirPath string) (string, error) {
 	return absPath, nil
 }
 
+func resolveOpenOptions(cmd *cobra.Command) (tui.Options, error) {
+	write, _ := cmd.Flags().GetBool("write")
+	readOnly, _ := cmd.Flags().GetBool("read-only")
+	snapshot, _ := cmd.Flags().GetBool("snapshot")
+	noSnapshot, _ := cmd.Flags().GetBool("no-snapshot")
+
+	if write && cmd.Flags().Changed("read-only") && readOnly {
+		return tui.Options{}, fmt.Errorf("--write and --read-only cannot be used together")
+	}
+	if write && snapshot {
+		return tui.Options{}, fmt.Errorf("--write cannot be used with --snapshot (snapshots are always read-only)")
+	}
+
+	return tui.Options{
+		ReadOnly:     !write,
+		Snapshot:     snapshot,
+		AutoSnapshot: !write && !noSnapshot,
+	}, nil
+}
+
 // NewRootCmd constructs the root Cobra command for bolt-tui.
 func NewRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
@@ -114,7 +134,11 @@ func NewRootCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fileFlag, _ := cmd.Flags().GetString("file")
 			dirFlag, _ := cmd.Flags().GetString("dir")
-			readOnly, _ := cmd.Flags().GetBool("read-only")
+
+			opts, err := resolveOpenOptions(cmd)
+			if err != nil {
+				return err
+			}
 
 			target, err := resolveTarget(fileFlag, dirFlag, args)
 			if err != nil {
@@ -122,26 +146,29 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			if target.kind == targetFile {
-				return openDatabaseFile(target.path, readOnly)
+				return openDatabaseFile(target.path, opts)
 			}
-			return openFilePicker(target.path, readOnly)
+			return openFilePicker(target.path, opts)
 		},
 	}
 
 	rootCmd.SilenceUsage = true
 	rootCmd.PersistentFlags().StringP("file", "f", "", "Path to BoltDB file to open directly")
 	rootCmd.PersistentFlags().StringP("dir", "d", "", "Starting directory for file picker (use '.' for current directory)")
-	rootCmd.PersistentFlags().BoolP("read-only", "r", false, "Open database in read-only mode")
+	rootCmd.PersistentFlags().BoolP("write", "w", false, "Open database in read-write mode (default is read-only)")
+	rootCmd.PersistentFlags().BoolP("read-only", "r", true, "Open database in read-only mode (default; kept for compatibility)")
+	rootCmd.PersistentFlags().Bool("snapshot", false, "Open a point-in-time CoW snapshot copy of the database (read-only)")
+	rootCmd.PersistentFlags().Bool("no-snapshot", false, "Disable automatic snapshot fallback when the database file is locked")
 
 	return rootCmd
 }
 
-func openDatabaseFile(absPath string, readOnly bool) error {
+func openDatabaseFile(absPath string, opts tui.Options) error {
 	if err := store.ValidateFile(absPath); err != nil {
 		return fmt.Errorf("error opening database: %w", err)
 	}
 
-	appModel, err := tui.NewWithOptions(absPath, tui.Options{ReadOnly: readOnly})
+	appModel, err := tui.NewWithOptions(absPath, opts)
 	if err != nil {
 		return fmt.Errorf("error opening database: %w", err)
 	}

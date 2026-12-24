@@ -46,13 +46,35 @@ type PageResult struct {
 type DB struct {
 	Path     string
 	ReadOnly bool
+	Timeout  time.Duration
 	db       *bolt.DB
+	owned    bool
+}
+
+var _ Backend = (*DB)(nil)
+
+// Wrap adapts an already-open *bolt.DB without taking ownership of closing it.
+func Wrap(raw *bolt.DB, readOnly bool) *DB {
+	path := ""
+	if raw != nil {
+		path = raw.Path()
+	}
+	return &DB{
+		Path:     path,
+		ReadOnly: readOnly,
+		db:       raw,
+		owned:    false,
+	}
 }
 
 // Open opens the BoltDB database with configured options.
 func (b *DB) Open() error {
+	timeout := b.Timeout
+	if timeout <= 0 {
+		timeout = 1 * time.Second
+	}
 	db, err := bolt.Open(b.Path, 0600, &bolt.Options{
-		Timeout:  1 * time.Second,
+		Timeout:  timeout,
 		ReadOnly: b.ReadOnly,
 	})
 	if err != nil {
@@ -71,6 +93,27 @@ func (b *DB) Open() error {
 		}
 	}
 	b.db = db
+	b.owned = true
+	return nil
+}
+
+// DisplayPath returns the database file path shown in the UI.
+func (b *DB) DisplayPath() string {
+	return b.Path
+}
+
+// Mode returns ModeLocal.
+func (b *DB) Mode() Mode {
+	return ModeLocal
+}
+
+// CanRefresh reports false for direct local file handles.
+func (b *DB) CanRefresh() bool {
+	return false
+}
+
+// Refresh is a no-op for direct local file handles.
+func (b *DB) Refresh() error {
 	return nil
 }
 
@@ -79,9 +122,9 @@ func (b *DB) IsReadOnly() bool {
 	return b.ReadOnly
 }
 
-// Close closes the BoltDB database.
+// Close closes the BoltDB database if owned by this wrapper.
 func (b *DB) Close() error {
-	if b.db != nil {
+	if b.db != nil && b.owned {
 		return b.db.Close()
 	}
 	return nil

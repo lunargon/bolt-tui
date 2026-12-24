@@ -8,6 +8,8 @@ type Styles struct {
 	AppBadge      lipgloss.Style
 	FilePath      lipgloss.Style
 	ReadOnlyBadge lipgloss.Style
+	SnapshotBadge lipgloss.Style
+	WriteBadge    lipgloss.Style
 	ModeBadge     lipgloss.Style
 
 	ActivePaneBorder   lipgloss.Style
@@ -49,6 +51,16 @@ func DefaultStyles() Styles {
 			Bold(true).
 			Foreground(lipgloss.Color("#0F172A")).
 			Background(lipgloss.Color("#F59E0B")).
+			Padding(0, 1),
+		SnapshotBadge: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#0F172A")).
+			Background(lipgloss.Color("#A78BFA")).
+			Padding(0, 1),
+		WriteBadge: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#0F172A")).
+			Background(lipgloss.Color("#FB7185")).
 			Padding(0, 1),
 		ModeBadge: lipgloss.NewStyle().
 			Bold(true).

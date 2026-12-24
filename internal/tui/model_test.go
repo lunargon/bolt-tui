@@ -656,3 +656,58 @@ func TestEntrySummariesComputedOncePerLoad(t *testing.T) {
 		t.Fatalf("expected recomputed summary after reload, got %q", got)
 	}
 }
+
+func TestModel_SnapshotRefresh(t *testing.T) {
+	path := seedAppTestDB(t)
+
+	// Hold an exclusive write lock so NewWithOptions falls back to a CoW snapshot.
+	writer, err := bbolt.Open(path, 0600, nil)
+	if err != nil {
+		t.Fatalf("writer bbolt.Open: %v", err)
+	}
+	defer writer.Close()
+
+	m, err := NewWithOptions(path, Options{ReadOnly: true, AutoSnapshot: true})
+	if err != nil {
+		t.Fatalf("NewWithOptions snapshot fallback: %v", err)
+	}
+	m.toastDuration = 0
+	defer m.Close()
+
+	if m.db.Mode() != store.ModeSnapshot {
+		t.Fatalf("expected ModeSnapshot, got %v", m.db.Mode())
+	}
+	drainCmd(t, m, m.Init())
+
+	// Switch to users bucket.
+	_, _ = m.Update(sendRune('1'))
+	_, cmd := m.Update(sendRune('j'))
+	drainCmd(t, m, cmd)
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	beforeCount := len(m.entries)
+
+	// Write a new key in the live writer.
+	if err := writer.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("users")).Put([]byte("live_key"), []byte("fresh"))
+	}); err != nil {
+		t.Fatalf("writer.Update: %v", err)
+	}
+
+	// Trigger Ctrl+R refresh in the TUI.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	drainCmd(t, m, cmd)
+
+	if len(m.entries) != beforeCount+1 {
+		t.Fatalf("expected %d entries after snapshot refresh, got %d", beforeCount+1, len(m.entries))
+	}
+	if m.toastMsg != "✓ Snapshot refreshed" {
+		t.Fatalf("expected snapshot refresh toast, got %q", m.toastMsg)
+	}
+
+	// Editing in snapshot mode is blocked with a helpful message.
+	_, _ = m.Update(sendRune('a'))
+	if m.state != stateBrowse || !strings.Contains(m.toastMsg, "snapshot is read-only") {
+		t.Fatalf("expected snapshot read-only guard, state=%v toast=%q", m.state, m.toastMsg)
+	}
+}

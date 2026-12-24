@@ -19,7 +19,7 @@ var (
 	pickerErrorStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#E53935"))
 )
 
-func openFilePicker(startDir string, readOnly bool) error {
+func openFilePicker(startDir string, opts tui.Options) error {
 	fp := filepicker.New()
 	fp.Cursor = "->"
 	fp.ShowSize = true
@@ -27,8 +27,10 @@ func openFilePicker(startDir string, readOnly bool) error {
 	fp.CurrentDirectory = startDir
 
 	m := FilePickerModel{
-		filepicker: fp,
-		readOnly:   readOnly,
+		filepicker:   fp,
+		write:        !opts.ReadOnly,
+		snapshot:     opts.Snapshot,
+		autoSnapshot: opts.AutoSnapshot,
 	}
 
 	p := tea.NewProgram(&m, tea.WithAltScreen())
@@ -50,7 +52,9 @@ func clearErrorAfter(t time.Duration) tea.Cmd {
 type FilePickerModel struct {
 	filepicker   filepicker.Model
 	selectedFile string
-	readOnly     bool
+	write        bool
+	snapshot     bool
+	autoSnapshot bool
 	quitting     bool
 	err          error
 
@@ -110,7 +114,11 @@ func (m *FilePickerModel) openSelected(path string) (tea.Model, tea.Cmd, error) 
 		return nil, nil, err
 	}
 
-	appModel, err := tui.NewWithOptions(path, tui.Options{ReadOnly: m.readOnly})
+	appModel, err := tui.NewWithOptions(path, tui.Options{
+		ReadOnly:     !m.write,
+		Snapshot:     m.snapshot,
+		AutoSnapshot: !m.write && m.autoSnapshot,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,7 +143,12 @@ func (m *FilePickerModel) View() string {
 	}
 
 	title := "Select a BoltDB / bbolt file"
-	if m.readOnly {
+	switch {
+	case m.snapshot:
+		title += " [SNAPSHOT]"
+	case m.write:
+		title += " [WRITE]"
+	default:
 		title += " [READ-ONLY]"
 	}
 
