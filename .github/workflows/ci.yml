@@ -37,3 +37,25 @@ jobs:
 
       - name: Build
         run: go build -v .
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: test
+    # Cross-platform pre-build gate for anything landing on main.
+    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build -v -o bolt-tui-${{ runner.os }} .
