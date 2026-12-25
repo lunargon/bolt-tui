@@ -29,10 +29,28 @@ func TestRootCmd_VersionAndHelp(t *testing.T) {
 	if err := cmdHelp.Execute(); err != nil {
 		t.Fatalf("--help failed: %v", err)
 	}
-	for _, want := range []string{"[file-or-directory]", "--write", "--read-only", "--snapshot", "--no-snapshot", "--file", "--dir"} {
+	for _, want := range []string{"[file-or-directory]", "--connect", "--write", "--read-only", "--snapshot", "--no-snapshot", "--file", "--dir"} {
 		if !strings.Contains(helpOut.String(), want) {
 			t.Errorf("--help missing %q in output:\n%s", want, helpOut.String())
 		}
+	}
+}
+
+func TestValidateConnectFlags(t *testing.T) {
+	if err := validateConnectFlags("/tmp/app.sock", "", "", false, nil); err != nil {
+		t.Fatalf("unexpected error for standalone --connect: %v", err)
+	}
+	if err := validateConnectFlags("/tmp/app.sock", "my.db", "", false, nil); err == nil {
+		t.Fatal("expected error combining --connect and --file")
+	}
+	if err := validateConnectFlags("/tmp/app.sock", "", ".", false, nil); err == nil {
+		t.Fatal("expected error combining --connect and --dir")
+	}
+	if err := validateConnectFlags("/tmp/app.sock", "", "", true, nil); err == nil {
+		t.Fatal("expected error combining --connect and --snapshot")
+	}
+	if err := validateConnectFlags("/tmp/app.sock", "", "", false, []string{"my.db"}); err == nil {
+		t.Fatal("expected error combining --connect and positional arg")
 	}
 }
 
