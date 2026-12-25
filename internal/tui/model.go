@@ -24,12 +24,14 @@ const (
 
 // Options configures how the TUI opens and interacts with the database.
 type Options struct {
-	ReadOnly bool
+	ReadOnly     bool
+	Snapshot     bool
+	AutoSnapshot bool
 }
 
 // Model holds the Bubble Tea application state for browsing and editing a BoltDB file.
 type Model struct {
-	db     *store.DB
+	db     store.Backend
 	state  state
 	focus  paneFocus
 	styles styles.Styles
@@ -98,20 +100,26 @@ type Model struct {
 	toastDuration time.Duration
 }
 
-// New opens a BoltDB database with default read-write options.
+// New opens a BoltDB database in safe read-only mode with automatic CoW snapshot fallback.
 func New(dbPath string) (*Model, error) {
-	return NewWithOptions(dbPath, Options{})
+	return NewWithOptions(dbPath, Options{ReadOnly: true, AutoSnapshot: true})
 }
 
 // NewWithOptions opens a BoltDB database with the provided options.
 func NewWithOptions(dbPath string, opts Options) (*Model, error) {
-	db := &store.DB{
-		Path:     dbPath,
-		ReadOnly: opts.ReadOnly,
-	}
-	if err := db.Open(); err != nil {
+	db, err := store.Open(dbPath, store.OpenOptions{
+		ReadOnly:     opts.ReadOnly,
+		Snapshot:     opts.Snapshot,
+		AutoSnapshot: opts.AutoSnapshot,
+	})
+	if err != nil {
 		return nil, err
 	}
+	return NewWithBackend(db), nil
+}
+
+// NewWithBackend constructs a TUI Model backed by an already-open store.Backend.
+func NewWithBackend(db store.Backend) *Model {
 
 	s := styles.DefaultStyles()
 
@@ -176,7 +184,16 @@ func NewWithOptions(dbPath string, opts Options) (*Model, error) {
 	m.applyTableStyles()
 	m.syncPreview()
 
-	return m, nil
+	if snap, ok := db.(*store.SnapshotDB); ok {
+		if snap.AutoFallback() {
+			m.toastMsg = "Live file locked — opened CoW snapshot (Ctrl+R to refresh)"
+		} else {
+			m.toastMsg = "Opened read-only snapshot (Ctrl+R to refresh)"
+		}
+		m.toastIsErr = false
+	}
+
+	return m
 }
 
 // Init loads the root buckets from the database on program startup.
@@ -455,6 +472,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toastIsErr = false
 		}
 		return m, nil
+	case refreshedMsg:
+		return m.handleRefreshed(msg)
 	case editorFinishedMsg:
 		return m.handleEditorFinished(msg)
 	case error:

@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/lunargon/bolt-tui/internal/remote"
 	"github.com/lunargon/bolt-tui/internal/store"
 	"github.com/lunargon/bolt-tui/internal/tui"
 	"github.com/spf13/cobra"
@@ -103,6 +104,39 @@ func resolveDirPath(dirPath string) (string, error) {
 	return absPath, nil
 }
 
+func resolveOpenOptions(cmd *cobra.Command) (tui.Options, error) {
+	write, _ := cmd.Flags().GetBool("write")
+	readOnly, _ := cmd.Flags().GetBool("read-only")
+	snapshot, _ := cmd.Flags().GetBool("snapshot")
+	noSnapshot, _ := cmd.Flags().GetBool("no-snapshot")
+
+	if write && cmd.Flags().Changed("read-only") && readOnly {
+		return tui.Options{}, fmt.Errorf("--write and --read-only cannot be used together")
+	}
+	if write && snapshot {
+		return tui.Options{}, fmt.Errorf("--write cannot be used with --snapshot (snapshots are always read-only)")
+	}
+
+	return tui.Options{
+		ReadOnly:     !write,
+		Snapshot:     snapshot,
+		AutoSnapshot: !write && !noSnapshot,
+	}, nil
+}
+
+func validateConnectFlags(connectFlag, fileFlag, dirFlag string, snapshot bool, args []string) error {
+	if connectFlag == "" {
+		return nil
+	}
+	if fileFlag != "" || dirFlag != "" || len(args) > 0 {
+		return fmt.Errorf("--connect cannot be combined with --file, --dir, or a positional path")
+	}
+	if snapshot {
+		return fmt.Errorf("--connect cannot be combined with --snapshot")
+	}
+	return nil
+}
+
 // NewRootCmd constructs the root Cobra command for bolt-tui.
 func NewRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
@@ -114,7 +148,19 @@ func NewRootCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fileFlag, _ := cmd.Flags().GetString("file")
 			dirFlag, _ := cmd.Flags().GetString("dir")
-			readOnly, _ := cmd.Flags().GetBool("read-only")
+			connectFlag, _ := cmd.Flags().GetString("connect")
+
+			opts, err := resolveOpenOptions(cmd)
+			if err != nil {
+				return err
+			}
+
+			if err := validateConnectFlags(connectFlag, fileFlag, dirFlag, opts.Snapshot, args); err != nil {
+				return err
+			}
+			if connectFlag != "" {
+				return openRemoteDatabase(connectFlag, !opts.ReadOnly)
+			}
 
 			target, err := resolveTarget(fileFlag, dirFlag, args)
 			if err != nil {
@@ -122,26 +168,45 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			if target.kind == targetFile {
-				return openDatabaseFile(target.path, readOnly)
+				return openDatabaseFile(target.path, opts)
 			}
-			return openFilePicker(target.path, readOnly)
+			return openFilePicker(target.path, opts)
 		},
 	}
 
 	rootCmd.SilenceUsage = true
 	rootCmd.PersistentFlags().StringP("file", "f", "", "Path to BoltDB file to open directly")
 	rootCmd.PersistentFlags().StringP("dir", "d", "", "Starting directory for file picker (use '.' for current directory)")
-	rootCmd.PersistentFlags().BoolP("read-only", "r", false, "Open database in read-only mode")
+	rootCmd.PersistentFlags().StringP("connect", "c", "", "Connect to a live pkg/boltdebug Unix socket or TCP address")
+	rootCmd.PersistentFlags().BoolP("write", "w", false, "Open database in read-write mode (default is read-only)")
+	rootCmd.PersistentFlags().BoolP("read-only", "r", true, "Open database in read-only mode (default; kept for compatibility)")
+	rootCmd.PersistentFlags().Bool("snapshot", false, "Open a point-in-time CoW snapshot copy of the database (read-only)")
+	rootCmd.PersistentFlags().Bool("no-snapshot", false, "Disable automatic snapshot fallback when the database file is locked")
 
 	return rootCmd
 }
 
-func openDatabaseFile(absPath string, readOnly bool) error {
+func openRemoteDatabase(rawAddr string, write bool) error {
+	remoteDB, err := remote.Open(rawAddr, write)
+	if err != nil {
+		return fmt.Errorf("error connecting to live database: %w", err)
+	}
+	appModel := tui.NewWithBackend(remoteDB)
+	defer appModel.Close()
+
+	p := tea.NewProgram(appModel, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		return fmt.Errorf("error running program: %w", err)
+	}
+	return nil
+}
+
+func openDatabaseFile(absPath string, opts tui.Options) error {
 	if err := store.ValidateFile(absPath); err != nil {
 		return fmt.Errorf("error opening database: %w", err)
 	}
 
-	appModel, err := tui.NewWithOptions(absPath, tui.Options{ReadOnly: readOnly})
+	appModel, err := tui.NewWithOptions(absPath, opts)
 	if err != nil {
 		return fmt.Errorf("error opening database: %w", err)
 	}

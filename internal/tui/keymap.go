@@ -32,6 +32,7 @@ type KeyMap struct {
 	YankKey      key.Binding
 	CycleMode    key.Binding
 	SelectMode   key.Binding
+	Refresh      key.Binding
 	Help         key.Binding
 	Quit         key.Binding
 }
@@ -150,6 +151,10 @@ func DefaultKeyMap() KeyMap {
 		SelectMode: key.NewBinding(
 			key.WithKeys("M", "ctrl+o"),
 			key.WithHelp("M", "choose display mode"),
+		),
+		Refresh: key.NewBinding(
+			key.WithKeys("ctrl+r", "f5"),
+			key.WithHelp("ctrl+r", "refresh view/snapshot"),
 		),
 		Help: key.NewBinding(
 			key.WithKeys("?"),

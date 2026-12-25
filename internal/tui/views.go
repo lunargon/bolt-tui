@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/lunargon/bolt-tui/internal/decoder"
+	"github.com/lunargon/bolt-tui/internal/store"
 )
 
 func (m *Model) renderLayout() string {
@@ -27,13 +28,22 @@ func (m *Model) renderLayout() string {
 func (m *Model) renderTopBar() string {
 	leftParts := []string{
 		m.styles.AppBadge.Render("BOLT-TUI"),
-		m.styles.FilePath.Render(" " + m.db.Path),
+		m.styles.FilePath.Render(" " + m.db.DisplayPath()),
 	}
 	left := lipgloss.JoinHorizontal(lipgloss.Center, leftParts...)
 
 	var rightParts []string
-	if m.db.IsReadOnly() {
+	switch {
+	case m.db.Mode() == store.ModeRemote && m.db.IsReadOnly():
+		rightParts = append(rightParts, m.styles.LiveROBadge.Render("LIVE • RO"))
+	case m.db.Mode() == store.ModeRemote:
+		rightParts = append(rightParts, m.styles.LiveRWBadge.Render("LIVE • RW"))
+	case m.db.Mode() == store.ModeSnapshot:
+		rightParts = append(rightParts, m.styles.SnapshotBadge.Render("SNAPSHOT • RO"))
+	case m.db.IsReadOnly():
 		rightParts = append(rightParts, m.styles.ReadOnlyBadge.Render("READ-ONLY"))
+	default:
+		rightParts = append(rightParts, m.styles.WriteBadge.Render("WRITE"))
 	}
 	rightParts = append(rightParts, m.styles.ModeBadge.Render(fmt.Sprintf("[Mode: %s]", m.displayMode.String())))
 	right := strings.Join(rightParts, " ")
@@ -215,6 +225,7 @@ func (m *Model) renderKeyHints() string {
 				{"[/]", "page"},
 				{"y", "copy"},
 				{"m", "mode"},
+				{"ctrl+r", "refresh"},
 				{"b/p", "toggle"},
 				{"?", "help"},
 				{"q", "quit"},
@@ -469,6 +480,7 @@ func (m *Model) renderHelpModal(width int) string {
 		{"d / D", "Delete selected item / Delete current bucket"},
 		{"y / Y", "Copy value / Copy key to system clipboard"},
 		{"m / M", "Cycle display mode / Open mode selector"},
+		{"Ctrl+r / F5", "Refresh snapshot or reload current view"},
 		{"? / q", "Toggle help / Quit"},
 	}
 
